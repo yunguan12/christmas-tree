@@ -155,9 +155,9 @@ function renderMusic() {
   }).catch((e) => { console.warn('music unavailable:', e); return null; });
 }
 
-const SONG_URL = 'https://cdn.jsdelivr.net/gh/yunguan12/christmas-tree@main/santa_20k.opus';
-const SONG_FALLBACK = 'https://aka.doubaocdn.com/s/8tVtriJvZF';
-const SONG_FALLBACK2 = 'https://api.github.com/repos/yunguan12/christmas-tree/git/blobs/fc61ca47695bef0caa287f167de1d9f980aa57ca';
+const SONG_URL = 'https://aka.doubaocdn.com/s/8tVtriJvZF';
+const SONG_FALLBACK = 'https://cdn.jsdelivr.net/gh/yunguan12/christmas-tree@v1/santa_96k.opus';
+const SONG_FALLBACK2 = 'https://api.github.com/repos/yunguan12/christmas-tree/git/blobs/922a097367860feca134b857301ca7eb28a149fc';
 const FB2_HEADERS = { 'Accept': 'application/vnd.github.raw+json' };
 
 function fetchWithTimeout(url, ms, headers) {
@@ -177,7 +177,7 @@ function prepareMusic() {
           .then((r) => { if (!r.ok) throw new Error('http ' + r.status); return r.arrayBuffer(); })
           .then((buf) => new Promise((ok, bad) => { ctx.decodeAudioData(buf, ok, bad); }))
           .catch((e) => { console.warn('music try failed:', url, e && e.name); return null; });
-        tryUrl(SONG_URL, 8000).then((buffer) => {
+        tryUrl(SONG_URL, 30000).then((buffer) => {
           if (buffer) { sound.music = buffer; resolve(buffer); }
           else {
             tryUrl(SONG_FALLBACK, 15000).then((b2) => {
