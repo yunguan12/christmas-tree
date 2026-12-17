@@ -1,0 +1,591 @@
+ * 4)];
+    return {
+      side: k % 2,                                        // alternate left and right of the tree
+      across: rnd(), up: rnd(), size: rnd(),
+      kind,
+      main: new THREE.Color(kind === 'willow' ? FW.colors[0] : FW.colors[pick]),
+      inner: new THREE.Color(FW.colors[(pick + 2) % FW.colors.length]),
+      roll: rnd() * TAU,
+      drift: (rnd() - 0.5) * 0.08,
+      jitter: (rnd() - 0.5) * 0.3,
+    };
+  });
+})();
+
+/* one shared burst pattern: points spread evenly over a sphere, with uneven speeds */
+const sparkDirs = (() => {
+  const rnd = mulberry32(CONFIG.seed + 901);
+  return Array.from({ length: FW_SPARKS }, (_, i) => {
+    const z = 1 - 2 * (i + 0.5) / FW_SPARKS;
+    const r = Math.sqrt(1 - z * z);
+    const a = i * 2.399963;
+    return { x: Math.cos(a) * r, y: Math.sin(a) * r, speed: 0.72 + 0.28 * rnd(), seed: rnd() * TAU };
+  });
+})();
+
+/* an opening volley of three, then a steady rhythm */
+function launchTime(k) {
+  const base = k < 3 ? k * 0.42 : 1.7 + (k - 3) * FW.interval;
+  return FW.start + base + (k > 0 ? shells[k % shells.length].jitter : 0);
+}
+
+/* scheduled shells step aside while the finale is on screen */
+function isQuiet(at) {
+  const from = FIN.start - 0.9;
+  return at >= from && (at - from) % FIN.every < 4.2;
+}
+
+function makeFireGeometry(count) {
+  const geometry = new THREE.BufferGeometry();
+  for (const [name, width] of [['position', 3], ['aColor', 3], ['aSize', 1], ['aAlpha', 1]]) {
+    const attr = new THREE.BufferAttribute(new Float32Array(count * width), width);
+    geometry.setAttribute(name, attr.setUsage(THREE.DynamicDrawUsage));
+  }
+  return geometry;
+}
+
+function firePoints(geometry, opacity) {
+  const points = new THREE.Points(geometry, new THREE.ShaderMaterial({
+    uniforms: { uPixelRatio: U.pixelRatio, uViewScale: U.viewScale, uOpacity: { value: opacity }, uBoost: { value: FW.brightness } },
+    vertexShader: /* glsl */`
+      attribute vec3 aColor;
+      attribute float aSize, aAlpha;
+      uniform float uPixelRatio, uViewScale, uOpacity, uBoost;
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main(){
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = aSize * uPixelRatio * uViewScale;
+        vColor = aColor * uBoost;
+        vAlpha = aAlpha * uOpacity;
+      }
+    `,
+    fragmentShader: SOFT_POINTS_FRAGMENT,
+    transparent: true, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false,
+  }));
+  points.frustumCulled = false;
+  points.renderOrder = -50;                               // first thing after the sky
+  camera.add(points);
+  return points;
+}
+
+/* writes particles given in frame fractions: u 0..1 across, v 0..1 up */
+function fireWriter(geometry) {
+  const a = geometry.attributes;
+  const planeH = 2 * VIEW.tanHalf;
+  const planeW = planeH * VIEW.aspect;
+  const horizon = VIEW.horizon;
+  let n = 0;
+  return {
+    put(u, v, color, size, alpha) {
+      a.position.array[n * 3] = (u - 0.5) * planeW;
+      a.position.array[n * 3 + 1] = (v - 0.5) * planeH;
+      a.position.array[n * 3 + 2] = -1;
+      a.aColor.array[n * 3] = color.r; a.aColor.array[n * 3 + 1] = color.g; a.aColor.array[n * 3 + 2] = color.b;
+      a.aSize.array[n] = size;
+      a.aAlpha.array[n] = alpha * smoothstep(horizon + 0.012, horizon + 0.07, v);  // sink behind the ridge
+      n++;
+    },
+    skip(count) { for (let i = 0; i < count; i++) a.aAlpha.array[n++] = 0; },
+    done() { a.position.needsUpdate = a.aColor.needsUpdate = a.aSize.needsUpdate = a.aAlpha.needsUpdate = true; },
+  };
+}
+
+/* the copy on the ice: flipped about the horizon and squashed */
+function placeMirror(points) {
+  points.scale.y = -0.75;
+  points.position.y = 2 * VIEW.tanHalf * (1.75 * VIEW.horizon - 0.875);
+}
+
+const fireGeometry = makeFireGeometry((FW_SLOTS + USER_SLOTS) * FW_PER_SHELL);
+const fireworks = firePoints(fireGeometry, 1);
+const fireMirror = firePoints(fireGeometry, FW.reflection);
+
+const userShells = [];
+let userCount = 0;
+
+function drawShell(out, s, u, v, R, age, rise, t) {
+  /* rising rocket */
+  for (let j = 0; j < FW_ROCKET; j++) {
+    const q = (age - j * 0.028) / rise;
+    const live = q > 0 && q < 1;
+    const e = easeOut(clamp01(q));
+    out.put(u + s.drift * (1 - e), lerp(VIEW.horizon + 0.02, v, e), FIRE_WARM,
+      4.6 - j * 0.24, live ? Math.pow(1 - j / FW_ROCKET, 1.7) * 0.8 : 0);
+  }
+
+  const b = age - rise;                                   // time since the burst
+  out.put(u, v, FIRE_FLASH, 46, b >= 0 && b < 0.22 ? 0.55 * (1 - b / 0.22) : 0);
+
+  const willow = s.kind === 'willow';
+  const cr = Math.cos(s.roll), sr = Math.sin(s.roll);
+  for (let i = 0; i < FW_SPARKS; i++) {
+    if (QUALITY.level >= 2 && i % 2) { out.skip(FW_TRAIL); continue; }
+    const d = sparkDirs[i];
+    let speed = d.speed;
+    const rx = d.x * cr - d.y * sr, ry = d.x * sr + d.y * cr;
+    const color = s.kind === 'peony' && i % 3 === 0 ? s.inner : s.main;
+    if (s.kind === 'peony' && i % 3 === 0) speed *= 0.62;
+    const gap = willow ? 0.042 : s.kind === 'chrysanthemum' ? 0.022 : 0.015;   // streak length
+    for (let j = 0; j < FW_TRAIL; j++) {
+      const at = b - j * gap;
+      let alpha = 0, pu = u, pv = v;
+      if (at > 0 && b < FW.life) {
+        const reach = 1 - Math.exp(-(willow ? 2.2 : 3.4) * at);
+        pu = u + (rx * speed * R * reach) / VIEW.aspect;
+        pv = v + ry * speed * R * reach - R * (willow ? 0.24 : 0.10) * at * at;
+        const left = 1 - b / FW.life;
+        const crackle = left < 0.45 ? 0.55 + 0.45 * Math.sin(d.seed * 7 + t * 28) : 1;
+        alpha = Math.pow(left, 0.85) * crackle * Math.pow(1 - j / FW_TRAIL, 1.2);
+      }
+      out.put(pu, pv, color, 7.4 * (1 - 0.65 * j / FW_TRAIL), alpha);
+    }
+  }
+}
+
+function updateFireworks(t) {
+  const tall = VIEW.aspect < 1;
+  const sizeScale = tall ? clamp(VIEW.aspect * 1.5, 0.55, 1) : 1;
+  const out = fireWriter(fireGeometry);
+
+  /* newest shell already launched, then walk back through the slots */
+  let newest = -1;
+  if (t >= FW.start) {
+    newest = t < FW.start + 1.7 ? 2 : 3 + Math.floor((t - FW.start - 1.7) / FW.interval);
+    while (newest >= 0 && launchTime(newest) > t) newest--;
+  }
+  for (let slot = 0; slot < FW_SLOTS; slot++) {
+    const k = newest - slot;
+    const age = k >= 0 ? t - launchTime(k) : -1;
+    if (age < 0 || age > FW.rise + FW.life || isQuiet(launchTime(k))) { out.skip(FW_PER_SHELL); continue; }
+    const s = shells[k % shells.length];
+    const edge = tall ? lerp(0.13, 0.34, s.across) : lerp(0.08, 0.30, s.across);
+    drawShell(out, s, s.side ? 1 - edge : edge, tall ? lerp(0.74, 0.90, s.up) : lerp(0.64, 0.85, s.up),
+      lerp(FW.radius[0], FW.radius[1], s.size) * sizeScale, age, FW.rise, t);
+  }
+
+  for (let slot = 0; slot < USER_SLOTS; slot++) {
+    const shot = userShells[slot];
+    const age = shot ? t - shot.at : -1;
+    if (pointerDt <= 0 || age < 0 || age > 0.45 + FW.life) { out.skip(FW_PER_SHELL); continue; }
+    const s = shells[(shot.id * 7 + 3) % shells.length];
+    drawShell(out, s, shot.u, shot.v, lerp(FW.radius[0], FW.radius[1], s.size) * sizeScale, age, 0.45, t);
+  }
+  out.done();
+  placeMirror(fireMirror);
+}
+
+/* ---------- finale: particles gather into the year and a heart ---------- */
+const FIN_POINTS = IS_MOBILE ? FIN.mobilePoints : FIN.points;
+const HEART_POINTS = Math.round(FIN_POINTS * 0.45);
+
+const finaleShape = (() => {
+  const rnd = mulberry32(CONFIG.seed + 950);
+  const cv = document.createElement('canvas');
+  cv.width = 640; cv.height = 220;
+  const g = cv.getContext('2d', { willReadFrequently: true });
+  g.font = '700 190px -apple-system, "Helvetica Neue", Arial, sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillStyle = '#fff';
+  g.fillText(FIN.text, 320, 112);
+  const width = Math.min(620, g.measureText(FIN.text).width);
+  const alpha = g.getImageData(0, 0, 640, 220).data;
+  /* an even dot grid, the finest one that fits the particle budget */
+  let dots = [];
+  for (let step = 3; step < 20; step += 0.25) {
+    dots = [];
+    for (let y = step / 2; y < 220; y += step) {
+      for (let x = step / 2; x < 640; x += step) if (alpha[((y | 0) * 640 + (x | 0)) * 4 + 3] > 140) dots.push([(x - 320) / width, (112 - y) / width]);
+    }
+    if (dots.length <= FIN_POINTS) break;
+  }
+  const text = Array.from({ length: FIN_POINTS }, (_, i) => {
+    const p = dots[i];
+    return p ? { x: p[0], y: p[1], seed: rnd() * TAU } : { x: 0, y: 0, seed: 0, spare: true };
+  });
+
+  /* heart: three nested outlines, dots spaced evenly along each curve */
+  const curve = Array.from({ length: 721 }, (_, k) => {
+    const a = (k / 720) * TAU;
+    return [(16 * Math.pow(Math.sin(a), 3)) / 32, (13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a)) / 32];
+  });
+  const along = [0];
+  for (let k = 1; k < curve.length; k++) along.push(along[k - 1] + Math.hypot(curve[k][0] - curve[k - 1][0], curve[k][1] - curve[k - 1][1]));
+  const heart = [];
+  [[1, 0.52], [0.76, 0.31], [0.52, 0.17]].forEach(([scale, share], ring) => {
+    const count = ring === 2 ? HEART_POINTS - heart.length : Math.round(HEART_POINTS * share);
+    for (let i = 0, k = 0; i < count; i++) {
+      const want = ((i + 0.5) / count) * along[along.length - 1];
+      while (k < along.length - 1 && along[k] < want) k++;
+      heart.push({ x: curve[k][0] * scale, y: curve[k][1] * scale, seed: rnd() * TAU });
+    }
+  });
+  return { text, heart };
+})();
+
+const finaleGeometry = makeFireGeometry(FIN_POINTS + HEART_POINTS + FW_ROCKET * 2);
+const finalePoints = firePoints(finaleGeometry, 1);
+const finaleMirror = firePoints(finaleGeometry, FW.reflection * 0.7);
+const FIN_GOLD = new THREE.Color('#ffd36b');
+const FIN_PINK = new THREE.Color('#ff6f91');
+
+/* where the two pictures sit in this frame (width in frame heights) */
+function finaleLayout() {
+  const a = VIEW.aspect;
+  if (a < 1) return { text: { u: 0.5, v: 0.865, w: 0.78 * a }, heart: null };
+  return { text: { u: 0.205, v: 0.74, w: Math.min(0.44, 0.27 * a) }, heart: { u: 0.80, v: 0.75, w: Math.min(0.23, 0.16 * a) } };
+}
+
+/* seconds since the current finale launched, or -1 */
+function finaleAge(t) {
+  return t < FIN.start ? -1 : (t - FIN.start) % FIN.every;
+}
+
+function finaleZone(t) {
+  const age = finaleAge(t);
+  const b = age - FIN.rise;
+  if (age < 0 || b < 0 || b > FIN.form + FIN.hold + FIN.fade) return null;
+  const L = finaleLayout().text;
+  const weight = smoothstep(0, FIN.form, b) * (1 - smoothstep(FIN.form + FIN.hold, FIN.form + FIN.hold + FIN.fade, b));
+  return { u: L.u, v: L.v, hu: (L.w * 0.52) / VIEW.aspect, hv: L.w * 0.2, weight };
+}
+
+function updateFinale(t) {
+  const out = fireWriter(finaleGeometry);
+  const age = finaleAge(t);
+  const L = finaleLayout();
+  const b = age - FIN.rise;
+  const fall = Math.max(0, b - FIN.form - FIN.hold);
+  const q = easeOut(clamp01(b / FIN.form));
+  const spread = q * (1 + 0.09 * Math.sin(q * Math.PI));
+  const live = age >= 0 && b >= 0 && fall < FIN.fade;
+
+  const picture = (points, at, color, size) => {
+    if (!at || !live) { out.skip(points.length); return; }
+    for (let i = 0; i < points.length; i++) {
+      if (QUALITY.level >= 2 && i % 2) { out.skip(1); continue; }
+      const p = points[i];
+      if (p.spare) { out.skip(1); continue; }
+      const u = at.u + (p.x * at.w * spread + Math.sin(p.seed * 3) * fall * 0.02) / VIEW.aspect;
+      const v = at.v + p.y * at.w * spread - fall * fall * (0.03 + 0.02 * Math.sin(p.seed));
+      const twinkling = 0.72 + 0.28 * Math.sin(p.seed * 5 + t * 9);
+      out.put(u, v, color, size * (VIEW.aspect < 1 ? 0.85 : 1), twinkling * (1 - fall / FIN.fade) * 0.9);
+    }
+  };
+  picture(finaleShape.text, L.text, FIN_GOLD, 5.2);
+  picture(finaleShape.heart, L.heart, FIN_PINK, 5.0);
+
+  for (const at of [L.text, L.heart]) {
+    for (let j = 0; j < FW_ROCKET; j++) {
+      const r = (age - j * 0.028) / FIN.rise;
+      if (!at || age < 0 || r <= 0 || r >= 1) { out.skip(1); continue; }
+      out.put(at.u, lerp(VIEW.horizon + 0.02, at.v, easeOut(r)), FIRE_WARM, 5 - j * 0.26, Math.pow(1 - j / FW_ROCKET, 1.7) * 0.85);
+    }
+  }
+  out.done();
+  placeMirror(finaleMirror);
+}
+
+/* =====================================================================
+   TIMELINE — pure functions of t
+   ===================================================================== */
+function spinAngle(t) {
+  const a = CONFIG.spin.rampStart;
+  const b = CONFIG.spin.rampEnd;
+  const w = TAU / CONFIG.spin.period;
+  if (t <= a) return 0;
+  if (t < b) {
+    const u = (t - a) / (b - a);
+    return w * (b - a) * (u * u * u - 0.5 * u * u * u * u);
+  }
+  return w * (b - a) * 0.5 + w * (t - b);
+}
+
+/* opening camera move: high = 1 at the starting height, 0 at home; yaw = angle still to travel */
+function cameraMove(t) {
+  const M = CONFIG.opening;
+  const u = clamp01((t - M.descend[0]) / (M.descend[1] - M.descend[0]));
+  const high = 1 - u * u * u * (u * (u * 6 - 15) + 10);
+  const yaw = M.orbit * DEG * Math.pow(1 - clamp01(t / M.descend[1]), M.ease);
+  return { high, yaw };
+}
+
+function hermite(u, m0, m1) {
+  const u2 = u * u, u3 = u2 * u;
+  return m0 * (u3 - 2 * u2 + u) + (3 * u2 - 2 * u3) + m1 * (u3 - u2);
+}
+
+const FLIGHT_END_SLOPE = 1.5;
+
+function growthProgress(t) {
+  const a = TL.flight;
+  const b = TL.grow;
+  if (t <= a) return 0;
+  if (t >= b) return 1;
+  /* leave the foot at the same speed the flight arrives with */
+  const footR = TREE.R * 1.09 + 0.02;
+  const arrive = 3 * FLIGHT.end.distanceTo(FLIGHT.c2) * FLIGHT_END_SLOPE / (TL.flight - TL.intro);
+  const m0 = arrive / (footR * TAU * CONFIG.tree.spiralTurns) * (b - a);
+  return hermite((t - a) / (b - a), m0, 0);
+}
+
+const FLIGHT = {
+  start: new THREE.Vector3(0.03, 0.50, -2.70),
+  c1: new THREE.Vector3(-0.78, 0.62, -2.45),
+  c2: new THREE.Vector3(-1.05, 0.07, -0.80),
+  end: spiralPoint(0).clone(),
+};
+
+function flightPoint(u, target = new THREE.Vector3()) {
+  const s = FLIGHT.start, a = FLIGHT.c1, b = FLIGHT.c2, e = FLIGHT.end;
+  const v = 1 - u;
+  return target.set(
+    v * v * v * s.x + 3 * v * v * u * a.x + 3 * v * u * u * b.x + u * u * u * e.x,
+    v * v * v * s.y + 3 * v * v * u * a.y + 3 * v * u * u * b.y + u * u * u * e.y,
+    v * v * v * s.z + 3 * v * v * u * a.z + 3 * v * u * u * b.z + u * u * u * e.z
+  );
+}
+
+const STAR_TOP = new THREE.Vector3(0, TREE.H - 0.012, 0);
+const BURST_CENTER = STAR_TOP.clone();
+
+const UP = new THREE.Vector3(0, 1, 0);
+
+function starPath(t, target) {
+  /* the approach is laid out as the circling camera sees it, easing into the tree's own space */
+  if (t <= TL.intro) return target.copy(FLIGHT.start).applyAxisAngle(UP, cameraMove(t).yaw);
+  if (t < TL.flight) {
+    flightPoint(hermite((t - TL.intro) / (TL.flight - TL.intro), 0, FLIGHT_END_SLOPE), target);
+    return target.applyAxisAngle(UP, cameraMove(t).yaw * (1 - smoothstep(TL.intro, TL.flight, t)));
+  }
+  if (t < TL.grow) return spiralPoint(growthProgress(t), target);
+  return spiralPoint(1, target).lerp(STAR_TOP, smoothstep(TL.grow, TL.grow + 0.45, t));
+}
+
+/* =====================================================================
+   OVERLAY — greeting + source layer live on the canvas (so they record)
+   ===================================================================== */
+function glowLettering(ctx, text, cx, cy, size, family, maxWidth) {
+  ctx.font = `400 ${size}px ${family}`;
+  const measured = ctx.measureText(text).width;
+  if (measured > maxWidth) ctx.font = `400 ${(size * maxWidth) / measured}px ${family}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(2,5,12,0.85)';
+  ctx.shadowBlur = 34;
+  ctx.fillStyle = 'rgba(2,5,12,0.55)';
+  ctx.fillText(text, cx, cy);
+  ctx.restore();
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.shadowColor = 'rgba(118,168,255,0.85)';
+  ctx.shadowBlur = 34;
+  ctx.fillStyle = 'rgba(120,162,255,0.20)';
+  ctx.fillText(text, cx, cy);
+  ctx.shadowBlur = 18;
+  ctx.fillStyle = 'rgba(176,205,255,0.36)';
+  ctx.fillText(text, cx, cy);
+  ctx.restore();
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(205,228,255,0.8)';
+  ctx.shadowBlur = 8;
+  ctx.fillStyle = 'rgba(232,242,255,0.92)';
+  ctx.fillText(text, cx, cy);
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = 'rgba(250,253,255,0.90)';
+  ctx.fillText(text, cx, cy);
+  ctx.restore();
+}
+
+function makeGreetingTexture() {
+  const W = 2048, H = 512;
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+  const text = GIFT.msg || CONFIG.greeting.text;
+  const names = [GIFT.to && `送给 ${GIFT.to}`, GIFT.from && `来自 ${GIFT.from}`].filter(Boolean).join('  ·  ');
+  glowLettering(ctx, text, W / 2, H * (names ? 0.37 : 0.53), names ? 250 : 300, CONFIG.greeting.font, W * 0.88);
+  if (names) {
+    glowLettering(ctx, names, W / 2, H * 0.80, 112, '"Kaiti SC", "STKaiti", "KaiTi", "Songti SC", serif', W * 0.86);
+  }
+
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  return tex;
+}
+
+function screenPlane(texture, order) {
+  const geo = new THREE.PlaneGeometry(1, 1);
+  const mat = new THREE.MeshBasicMaterial({
+    map: texture,
+    transparent: true,
+    opacity: 0,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.renderOrder = order;
+  mesh.frustumCulled = false;
+  camera.add(mesh);
+  return mesh;
+}
+
+/* centre and size are fractions of the frame, measured from its middle */
+function placePlane(mesh, fx, fy, fw, fh) {
+  const planeH = 2 * VIEW.tanHalf;
+  const planeW = planeH * VIEW.aspect;
+  mesh.position.set(fx * planeW, fy * planeH, -1);
+  mesh.scale.set(fw * planeW, fh * planeH, 1);
+}
+
+function placeOverlays() {
+  const a = VIEW.aspect;
+  const width = Math.min(0.31 * ASPECT, 0.86 * a);          // greeting width in frame heights (4:1 art)
+  placePlane(greeting, 0.033 * (VIEW.aimX / CAM.aimX), lerp(-0.418, -0.318, VIEW.portrait), width / a, width / 4);
+
+  if (!codeMesh) return;
+  let fx, fy, fw, fh;
+  if (VIEW.compact) {
+    /* small screens: tuck the panel into the top-left corner, clear of the tree */
+    const onScreen = (x, y) => {
+      const v = new THREE.Vector3(x, y, 0).project(camera);
+      return { x: v.x * 0.5 + 0.5, fromTop: 0.5 - v.y * 0.5 };
+    };
+    const tall = a < 1;
+    const left = 0.025;
+    const top = tall ? 0.065 : 0.115;                       // below the title in the corner
+    if (tall) {                                             // ends above the star's flash
+      fh = clamp(onScreen(0, TREE.H + 0.27).fromTop - top, 0.08, 0.22);
+      fw = clamp((fh * 3.2) / a, 0.4, 0.68);                // narrower when short, so more lines show
+    } else {                                                // ends left of the widest spiral turn
+      fw = clamp(onScreen(-TREE.R * 1.09 - 0.12, 0).x - left, 0.16, CONFIG.code.width);
+      fh = 0.5;
+    }
+    fx = -0.5 + left + fw / 2;
+    fy = 0.5 - top - fh / 2;
+  } else {
+    fw = CONFIG.code.width;
+    fh = CONFIG.code.height;
+    fx = -0.5 + 0.022 + fw / 2;
+    fy = 0;
+  }
+  placePlane(codeMesh, fx, fy, fw, fh);
+  codeTexture.repeat.set(1, (fh * codeTexture.image.width) / (codeTexture.image.height * fw * a));
+}
+
+const greeting = screenPlane(makeGreetingTexture(), 30);
+
+/* ---------- source layer ---------- */
+const TOKEN_RE = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|\b(const|let|var|function|return|if|else|for|while|new|class|this|true|false|null|uniform|attribute|varying|void|float|vec2|vec3|vec4|gl_FragColor|gl_Position|gl_PointSize)\b|\b(\d+(?:\.\d+)?)\b/g;
+
+function wrapCode(src, max) {
+  const out = [];
+  String(src).split('\n').forEach((raw) => {
+    const line = raw.replace(/\t/g, '  ').replace(/\s+$/, '');
+    if (line.length <= max) { out.push(line); return; }
+    const indent = (line.match(/^\s*/) || [''])[0];
+    let rest = line;
+    while (rest.length > max) {
+      let cut = rest.lastIndexOf(' ', max);
+      if (cut < max * 0.55) cut = max;
+      out.push(rest.slice(0, cut));
+      rest = indent + '  ' + rest.slice(cut).replace(/^\s+/, '');
+    }
+    out.push(rest);
+  });
+  return out;
+}
+
+function buildCodeLines() {
+  const lines = [];
+  const push = (text, kind = 'code') => lines.push({ text, kind });
+  push('', 'blank');
+  push('SOURCE  ·  FUNCTIONS ACTUALLY RUNNING IN THIS FILE', 'header');
+  push('', 'blank');
+
+  const sections = [
+    ['GEOMETRY / TREE', [mulberry32, treeRadius, spiralPoint]],
+    ['TIMELINE / MOTION', [hermite, growthProgress, spinAngle, flightPoint]],
+    ['FIELD / PARTICLES', [snowDrop, ripplePoint, sparkPoint, twinkle]],
+    ['SHADER / SPIRAL BAND', [spiralMaterial.fragmentShader]],
+  ];
+
+  for (const [title, items] of sections) {
+    push('', 'blank');
+    push('/*  ' + title + '  */', 'sub');
+    for (const item of items) {
+      wrapCode(item.toString(), 64).forEach((l) => push(l));
+      push('', 'blank');
+    }
+  }
+  return lines.slice(0, 128);
+}
+
+let codeMesh = null;
+let codeTexture = null;
+let codeOn = false;
+let codeFade = 0;
+
+function ensureCodePanel() {
+  if (codeMesh) return;
+  const W = 1024, H = 4096, COUNT = 128, LH = H / COUNT;
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+
+  ctx.fillStyle = 'rgba(4,9,18,0.55)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = 'rgba(120,170,255,0.22)';
+  ctx.fillRect(30, 0, 1, H);
+  ctx.fillStyle = 'rgba(120,170,255,0.06)';
+  ctx.fillRect(0, 0, W, H);
+
+  const lines = buildCodeLines();
+  const font = '22px "SF Mono", ui-monospace, Menlo, Consolas, monospace';
+  ctx.font = font;
+  const charW = ctx.measureText('M').width || 13.2;
+
+  for (let i = 0; i < COUNT; i++) {
+    const item = lines[i];
+    if (!item || !item.text) continue;
+    const baseline = Math.round(i * LH + LH * 0.72);
+    if (item.kind === 'header' || item.kind === 'sub') {
+      ctx.font = '600 20px "SF Mono", ui-monospace, Menlo, Consolas, monospace';
+      ctx.fillStyle = item.kind === 'header' ? 'rgba(168,206,255,0.92)' : 'rgba(118,158,214,0.8)';
+      ctx.fillText(item.text, 74, baseline);
+      ctx.font = font;
+      continue;
+    }
+
+    ctx.font = '16px "SF Mono", ui-monospace, Menlo, Consolas, monospace';
+    ctx.fillStyle = 'rgba(105,140,185,0.55)';
+    ctx.textAlign = 'right';
+    ctx.fillText(String(i + 1), 62, baseline);
+    ctx.textAlign = 'left';
+
+    ctx.font = font;
+    let x = 78;
+    let last = 0;
+    let m;
+    TOKEN_RE.lastIndex = 0;
+    const textLine = item.text;
+    while ((m = TOKEN_RE.exec(textLine))) {
+      if (m.index > last) {
+        const plain = textLine.slice(last, m.index);
+        ctx.fillStyle = 'rgba(206,222,244,0.78)';
+        ctx.fillText(plain, x, baseline);
+        x += plain.length * charW;
+      }
+      let color = 'rgba(206,222,244,0.78)';
+      if (m[1]) color = 'rgba(112,146,190,0.72)';
+      else if (m[2]) color = 'rgba(255,206,148,0.85)';
+      else if (m[3]) color = 'rgba(136,186,255,0.95)';
+      else i
