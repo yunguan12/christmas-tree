@@ -1,0 +1,540 @@
+
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+/* =====================================================================
+   CONFIG — every number that shapes the piece lives here
+   ===================================================================== */
+const CONFIG = {
+  seed: 20261225,
+  duration: 20,
+
+  timeline: {
+    intro: 1.5,    // star alone above the horizon
+    flight: 2.5,   // star reaches the spiral foot
+    grow: 7.0,     // spiral complete, star at the crown
+    burst: 7.8,    // star bloom + sparks
+    reveal: 9.5,   // ornaments + greeting settled
+  },
+
+  tree: {
+    height: 1.85,
+    radius: 0.78,
+    tiers: 11,             // branch layers (10–14)
+    count: 25000,          // desktop particles
+    mobileCount: 9000,
+    spiralTurns: 5,
+    spiralPhase: Math.PI,  // the spiral foot sits on the left
+    branches: 9,
+  },
+
+  ornaments: { count: 28 },
+  snow: { count: 520, mobileCount: 200 },
+  ripples: { rings: 7, perRing: 96 },
+  /* ending: particles gather into a year and a heart */
+  finale: { text: '2026', start: 15.2, every: 14, rise: 0.9, form: 0.8, hold: 3.6, fade: 1.2, points: 560, mobilePoints: 330 },
+  /* drop resolution and particle counts when frames stay slow (?quality=high turns this off) */
+  quality: { slowMs: 26, sample: 90 },
+  /* tap an ornament to read one of these */
+  wishes: ['愿你平安喜乐', '圣诞快乐呀', '所愿皆成真', '前程似锦', '愿好运常伴', '今天也要开心', '万事胜意', '平安健康'],
+  shareBase: '',
+  /* particle fireworks behind the tree once it is lit; sizes are fractions of the frame height */
+  fireworks: {
+    start: 7.8,            // first launch (s): right after the star bursts
+    interval: 0.95,        // seconds between shells once the opening volley is over
+    rise: 0.85,            // climb time
+    life: 2.3,             // burst lifetime
+    sparks: 150, mobileSparks: 84,
+    trail: 11, mobileTrail: 7,   // samples per spark streak
+    radius: [0.15, 0.25],
+    brightness: 1.7,       // above 1 feeds the bloom
+    reflection: 0.18,      // strength of the copy on the ice
+    colors: ['#ffc766', '#ff6f91', '#7fd0ff', '#7dffb2', '#c49bff', '#fff2d6'],
+  },
+  /* pointer stirring the snow; distances are fractions of the frame height */
+  mouse: {
+    radius: 0.17,          // reach around the pointer
+    push: 3.2,             // shove away from the pointer
+    wind: 9.0,             // drag along with pointer movement
+    spring: 3.0,           // pull back to the natural path
+    damping: 2.6,
+  },
+  /* large snowflakes: fall while the star climbs, then circle the turning tree */
+  flakes: {
+    count: 280, mobileCount: 110,
+    orbitShare: 0.36,       // the rest keep falling across the whole screen
+    size: [6, 54],           // px at 900px tall, seen from the tree's distance
+    rush: 4.0,              // the first snowfall hurries down (extra seconds of travel)...
+    rushDecay: 3.5,         // ...and settles to its normal speed over this many seconds
+    fall: [0.075, 0.13],     // fall cycles per second
+    orbit: [7.0, 9.8],       // falling -> circling blend (s)
+    orbitSpeed: [3.0, 5.0],  // times the tree's own spin
+    avoid: 0.82,            // how much flakes fade over the star and the lettering
+    gap: [0.12, 1.00],       // distance outside the branches
+  },
+  sparks: 96,
+
+  spin: { period: 34, rampStart: 7.0, rampEnd: 9.5 },
+
+  /* opening camera move: high and wide, circling the tree, down to the home view as it lights */
+  opening: {
+    orbit: 75,                // degrees travelled around the tree
+    ease: 1.6,                // 1 = steady orbit; higher slows more before landing
+    descend: [1.5, 7.8],      // seconds: start coming down -> settled
+    elevation: 23,            // starting height, as degrees above the foot of the tree
+    zoom: [1.8, 1.55],        // starting distance, times normal (wide screen, tall screen)
+    treeFoot: [0.34, 0.40],   // starting height of the tree foot in the frame (wide, tall)
+    snowSpread: 1.9,          // how much wider the snow lies while seen from far off
+  },
+
+  /* golden dust lying in rings on the ice, turning slowly round the tree */
+  dust: { count: 30000, mobileCount: 15000, inner: 0.92, outer: 6.2, ringGap: 0.23, period: 85 },
+
+  camera: { fov: 38, height: 0.40, distance: 4.13, pitch: 5.6, aimX: -0.17,
+    fitHalfWidth: 0.98 },   // narrow screens widen the lens until this much of the scene fits sideways
+
+  bloom: { strength: 0.6, radius: 0.55, threshold: 0.62 },
+
+  greeting: {
+    text: 'Merry Christmas',
+    font: '"Great Vibes", "Snell Roundhand", "Kaiti SC", "STKaiti", "KaiTi", "Songti SC", cursive',
+  },
+
+  code: { width: 0.35, height: 0.8, scroll: 0.026 },  // scroll: source panels per second
+
+  colors: {
+    silver: '#e6efff', ice: '#8fc4ff', beam: '#bcd8ff',
+    gold: '#ffcf7e', red: '#ff5566', green: '#59e8a4', white: '#f4f8ff',
+  },
+};
+
+const TAU = Math.PI * 2;
+
+/* personal greeting, carried in the link after '#' so names are never sent to the server */
+const cleanText = (v, max) => Array.from(String(v || '').replace(/[\u0000-\u001f\u007f]/g, '').trim()).slice(0, max).join('');
+const BAKED = (() => {
+  try { return JSON.parse(document.getElementById('baked-gift').textContent) || {}; } catch (e) { return {}; }
+})();
+function readGift() {
+  const q = new URLSearchParams(location.search);
+  const h = new URLSearchParams(location.hash.slice(1));
+  const get = (k, max) => cleanText(h.get(k) ?? q.get(k) ?? BAKED[k], max);
+  return { to: get('to', 12), msg: get('msg', 24), from: get('from', 12) };
+}
+const GIFT = readGift();
+
+/* current quality step: 0 full, 1 lighter, 2 lightest */
+const QUALITY = { level: 0, auto: true, frames: 0, total: 0 };
+const DEG = Math.PI / 180;
+const ASPECT = 16 / 9;
+const TL = CONFIG.timeline;
+const IS_MOBILE = (window.matchMedia && matchMedia('(pointer: coarse)').matches) || innerWidth < 860;
+
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+const fract = (v) => v - Math.floor(v);
+
+/* deterministic PRNG — same geometry on every load */
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function twinkle(seed, t) {
+  const wave = 0.5 + 0.5 * Math.sin(seed + t);
+  return 0.2 + 0.8 * Math.pow(wave, 6);
+}
+
+/* =====================================================================
+   RENDERER / CAMERA / COMPOSER
+   ===================================================================== */
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, stencil: false, powerPreference: 'high-performance' });
+const BASE_DPR = Math.min(window.devicePixelRatio || 1, IS_MOBILE ? 1.5 : 1.75);
+renderer.setPixelRatio(BASE_DPR);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.06;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.setClearColor(0x02040a, 1);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(CONFIG.camera.fov, ASPECT, 0.1, 120);
+const CAM = CONFIG.camera;
+camera.position.set(0, CAM.height, CAM.distance);
+camera.lookAt(CAM.aimX, CAM.height + Math.tan(CAM.pitch * DEG) * CAM.distance, 0);
+camera.updateMatrixWorld();
+scene.add(camera);
+
+const VFOV = CAM.fov * DEG;
+const BASE_TAN = Math.tan(VFOV / 2);
+const HORIZON_UV = 0.5 - 0.5 * (Math.tan(CAM.pitch * DEG) / Math.tan(VFOV / 2));
+
+/* what the current frame looks like; applyView() keeps it up to date (16:9 values shown) */
+const VIEW = {
+  aspect: ASPECT, tanHalf: BASE_TAN, half: VFOV / 2, pitch: CAM.pitch * DEG, aimX: CAM.aimX,
+  portrait: 0, spread: 1, snowX: 1, snowTop: 3.2, ringTop: 3.0,
+  compact: false,        // phone / tablet / tall window
+  horizon: HORIZON_UV,
+};
+
+const composer = new EffectComposer(renderer);
+composer.setPixelRatio(BASE_DPR);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(1600, 900), CONFIG.bloom.strength, CONFIG.bloom.radius, CONFIG.bloom.threshold);
+composer.addPass(bloomPass);
+/* r169's blur weights are nearly flat (box-like), which turns bright spots into
+   square halos. Swap in a real Gaussian: sigma = old radius, cut off at 2.6 sigma. */
+for (const m of bloomPass.separableBlurMaterials) {
+  const sigma = m.defines.KERNEL_RADIUS;
+  const radius = Math.ceil(sigma * 2.6);
+  m.defines.KERNEL_RADIUS = radius;
+  m.uniforms.gaussianCoefficients.value =
+    Array.from({ length: radius }, (_, i) => 0.39894 * Math.exp(-0.5 * i * i / (sigma * sigma)) / sigma);
+  /* Two neighbouring samples can be read at once by letting the GPU blend between them.
+     That is exact when source and result have the same size: every vertical pass, and
+     the first horizontal one. The shrinking passes keep reading every sample. */
+  const weights = m.uniforms.gaussianCoefficients.value;
+  const offsets = [], sums = [];
+  for (let i = 1; i < radius; i += 2) {
+    const a = weights[i], b = i + 1 < radius ? weights[i + 1] : 0;
+    sums.push(a + b);
+    offsets.push((i * a + (i + 1) * b) / (a + b));
+  }
+  m.defines.PAIRS = sums.length;
+  m.uniforms.pairOffset = { value: offsets };
+  m.uniforms.pairWeight = { value: sums };
+  m.uniforms.sameSize = { value: m === bloomPass.separableBlurMaterials[0] ? 1 : 0 };
+  m.fragmentShader = /* glsl */`
+    varying vec2 vUv;
+    uniform sampler2D colorTexture;
+    uniform vec2 invSize;
+    uniform vec2 direction;
+    uniform float gaussianCoefficients[KERNEL_RADIUS];
+    uniform float pairOffset[PAIRS];
+    uniform float pairWeight[PAIRS];
+    uniform float sameSize;
+    void main(){
+      float weightSum = gaussianCoefficients[0];
+      vec3 sum = texture2D(colorTexture, vUv).rgb * weightSum;
+      vec2 texel = direction * invSize;
+      if (direction.y > 0.5 || sameSize > 0.5) {
+        for (int i = 0; i < PAIRS; i++) {
+          vec2 o = texel * pairOffset[i];
+          sum += (texture2D(colorTexture, vUv + o).rgb + texture2D(colorTexture, vUv - o).rgb) * pairWeight[i];
+          weightSum += 2.0 * pairWeight[i];
+        }
+      } else {
+        for (int i = 1; i < KERNEL_RADIUS; i++) {
+          vec2 o = texel * float(i);
+          sum += (texture2D(colorTexture, vUv + o).rgb + texture2D(colorTexture, vUv - o).rgb) * gaussianCoefficients[i];
+          weightSum += 2.0 * gaussianCoefficients[i];
+        }
+      }
+      gl_FragColor = vec4(sum / weightSum, 1.0);
+    }
+  `;
+  m.needsUpdate = true;
+}
+composer.addPass(new OutputPass());
+
+const U = {
+  time: { value: 0 },
+  pixelRatio: { value: BASE_DPR },
+  viewScale: { value: 1 },
+};
+
+/* =====================================================================
+   BACKDROP — one procedural full-screen shader:
+   sky, stars, aurora, mountains, ice, reflections, grade
+   ===================================================================== */
+const backdropMaterial = new THREE.ShaderMaterial({
+  uniforms: {
+    uTime: U.time,
+    uAspect: { value: ASPECT },
+    uHorizon: { value: HORIZON_UV },
+    uTreeBase: { value: new THREE.Vector2(0.5, 0.13) },
+    uRes: { value: new THREE.Vector2(1600, 900) },
+    uTreeGlow: { value: 0 },
+    uWide: { value: 1 },
+    uGlowX: { value: 1 },
+    uPan: { value: 0 },
+    uLift: { value: 0 },
+    uHigh: { value: 0 },
+    uSkySpan: { value: 1 - HORIZON_UV },
+  },
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    void main(){
+      vUv = uv;
+      gl_Position = vec4(position.xy, 1.0, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */`
+    precision highp float;
+    varying vec2 vUv;
+    uniform float uTime;
+    uniform float uAspect;
+    uniform float uHorizon;
+    uniform vec2  uTreeBase;
+    uniform vec2  uRes;
+    uniform float uTreeGlow;
+    uniform float uWide;     // < 1 on tall screens, so ridges and curtains keep their shape
+    uniform float uGlowX;
+    uniform float uPan;      // sideways slide of the distance while the camera circles
+    uniform float uLift;     // how far the horizon has moved up the frame
+    uniform float uHigh;     // 1 = looking down from the opening position
+    uniform float uSkySpan;  // sky height of the home view; keeps the aurora from squashing
+
+    float hash21(vec2 p){
+      p = fract(p * vec2(123.34, 456.21));
+      p += dot(p, p + 45.32);
+      return fract(p.x * p.y);
+    }
+    float vnoise(vec2 p){
+      vec2 i = floor(p);
+      vec2 f = fract(p);
+      vec2 u = f * f * (3.0 - 2.0 * f);
+      float a = hash21(i);
+      float b = hash21(i + vec2(1.0, 0.0));
+      float c = hash21(i + vec2(0.0, 1.0));
+      float d = hash21(i + vec2(1.0, 1.0));
+      return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    }
+    float fbm3(vec2 p){
+      float v = 0.0;
+      v += 0.50 * vnoise(p); p = p * 2.03 + vec2(11.7, 5.1);
+      v += 0.25 * vnoise(p); p = p * 2.01 + vec2(5.3, 9.2);
+      v += 0.125 * vnoise(p);
+      return v / 0.875;
+    }
+
+    vec3 curtain(float d, float down, float up, vec3 low, vec3 high){
+      float b = exp(-d * d / (d > 0.0 ? up : down));
+      return mix(low, high, smoothstep(-0.01, 0.17, d)) * b;
+    }
+
+    vec3 aurora(vec2 p){
+      float y = (p.y - uHorizon) / uSkySpan;
+      if (y < 0.0) return vec3(0.0);
+      float x = p.x;
+      float mx = (x - 0.5 + uPan) * uWide + 0.5;
+      float warp = fbm3(vec2(mx * 3.2 + uTime * 0.015, y * 1.3)) - 0.5;
+      float fibre = fbm3(vec2((mx + warp * 0.10) * 46.0 - uTime * 0.05, y * 1.5 + uTime * 0.03));
+      float rays = 0.40 + 0.85 * smoothstep(0.25, 0.80, fibre);
+
+      vec3 green  = vec3(0.045, 0.560, 0.300);
+      vec3 teal   = vec3(0.030, 0.300, 0.420);
+      vec3 violet = vec3(0.330, 0.110, 0.660);
+
+      float envL = 1.0 - smoothstep(0.20, 0.50, x);
+      float envR = smoothstep(0.54, 0.78, x);
+
+      float l1 = 0.62 + 0.09 * sin(mx * 10.0 + uTime * 0.10) + warp * 0.24;
+      float l2 = 0.86 + 0.05 * sin(mx * 7.0 - uTime * 0.07) + warp * 0.18;
+      float r1 = 0.58 + (x - 0.65) * 0.52 + 0.07 * sin(mx * 13.0 - uTime * 0.09) + warp * 0.22;
+      float r2 = 0.90 + 0.05 * sin(mx * 9.0 + uTime * 0.08) + warp * 0.20;
+
+      vec3 c = vec3(0.0);
+      c += curtain(y - l1, 0.0016, 0.030, green, violet) * envL * 0.52;
+      c += curtain(y - l2, 0.0030, 0.012, teal, violet) * envL * 0.28;
+      c += curtain(y - r1, 0.0018, 0.036, green, violet) * envR * 0.70;
+      c += curtain(y - r2, 0.0040, 0.016, violet, violet) * envR * 0.46;
+      return c * rays;
+    }
+
+    float peaks(float x, float seed, float freq){
+      float a = 1.0 - abs(2.0 * vnoise(vec2(x * freq + seed, seed)) - 1.0);
+      float b = 1.0 - abs(2.0 * vnoise(vec2(x * freq * 2.7 + seed * 1.7, seed * 3.0)) - 1.0);
+      float c = vnoise(vec2(x * freq * 11.0, seed * 5.0));
+      return a * a * 0.68 + b * 0.24 + c * 0.08;
+    }
+
+    float starField(vec2 p){
+      vec2 g = vec2(p.x * uAspect, p.y) * 190.0;
+      vec2 id = floor(g);
+      vec2 f = fract(g) - 0.5;
+      float h1 = hash21(id);
+      float h2 = hash21(id + vec2(19.1, 7.3));
+      vec2 off = (vec2(h1, h2) - 0.5) * 0.7;
+      float d = length(f - off);
+      float core = smoothstep(0.038, 0.0, d);
+      float tw = 0.55 + 0.45 * sin(uTime * (0.7 + h1 * 2.2) + h2 * 41.0);
+      return core * step(0.995, h1) * tw * (0.20 + 0.80 * h2);
+    }
+
+    vec3 water(vec2 p){
+      float wy = clamp((uHorizon - p.y) / max(0.0001, uHorizon), 0.0, 1.0);
+      vec3 c = mix(vec3(0.010, 0.024, 0.046), vec3(0.0016, 0.0045, 0.011), pow(wy, 0.35));
+
+      float mir = uHorizon + (uHorizon - p.y) * 1.65;
+      vec3 refl = aurora(vec2(p.x + 0.0018 * sin(p.y * 140.0 + uTime * 0.9), mir));
+      c += refl * 0.36 * exp(-wy * 0.5) * (1.0 - 0.85 * smoothstep(0.0, 0.55, uHigh));
+
+      float streak = fbm3(vec2(p.x * 9.0, p.y * 55.0 + uTime * 0.05));
+      c += vec3(0.014, 0.030, 0.055) * streak * exp(-wy * 3.0) * 0.60;
+
+      float bx = (p.x - uTreeBase.x) * uGlowX;
+      float below = smoothstep(0.004, 0.10, uTreeBase.y - p.y);
+      c += vec3(0.35, 0.55, 0.95) * exp(-bx * bx * 130.0) * below * 0.10 * uTreeGlow * (1.0 - uHigh);
+
+      float baseGlow = exp(-(bx * bx * 320.0 + pow((p.y - uTreeBase.y) / 0.030, 2.0)));
+      c += vec3(0.26, 0.44, 0.85) * baseGlow * 0.20 * uTreeGlow;
+
+      c += vec3(0.10, 0.18, 0.32) * exp(-abs(p.y - uHorizon) * 320.0) * 0.42;
+      return c;
+    }
+
+    /* sky, stars, aurora and the two ridges */
+    vec3 above(vec2 p){
+      float sy = clamp((p.y - uHorizon) / uSkySpan, 0.0, 1.0);
+
+      vec3 c = mix(vec3(0.0048, 0.0110, 0.0250), vec3(0.0007, 0.0015, 0.0042), pow(sy, 0.5));
+      c += vec3(0.010, 0.022, 0.048) * exp(-max(0.0, p.y - uHorizon) * 22.0);
+
+      c += vec3(0.62, 0.76, 1.0) * starField(p + vec2(uPan, -uLift)) * smoothstep(uHorizon + 0.01, uHorizon + 0.14, p.y) * 0.85;
+      c += aurora(p);
+
+      if (p.y < uHorizon + 0.145) {      // no peak reaches higher than this
+        float mx = (p.x - 0.5 + uPan) * uWide + 0.5;
+        float env = 0.34 + 0.66 * smoothstep(0.08, 0.34, abs(p.x - 0.53));
+        float farTop  = uHorizon + 0.006 + 0.135 * pow(peaks(mx, 5.0, 6.0), 2.0) * env;
+        float nearTop = uHorizon + 0.004 + 0.062 * pow(peaks(mx, 11.0, 8.0), 2.2) * env;
+
+        float farFill = 1.0 - smoothstep(farTop - 0.0012, farTop + 0.0012, p.y);
+        float lit = smoothstep(-0.10, 0.10, peaks(mx + 0.012, 5.0, 6.0) - peaks(mx - 0.012, 5.0, 6.0));
+        float grain = vnoise(vec2((p.x + uPan) * 150.0 + p.y * 90.0, (p.y - uLift) * 120.0));
+        float snowCap = smoothstep(0.050, 0.004, farTop - p.y + 0.022 * grain);
+        vec3 snowCol = mix(vec3(0.032, 0.058, 0.115), vec3(0.125, 0.200, 0.340), lit);
+        c = mix(c, mix(vec3(0.012, 0.022, 0.042), snowCol, snowCap), farFill);
+
+        float nearFill = 1.0 - smoothstep(nearTop - 0.0012, nearTop + 0.0012, p.y);
+        float lit2 = smoothstep(-0.10, 0.10, peaks(mx + 0.010, 11.0, 8.0) - peaks(mx - 0.010, 11.0, 8.0));
+        float cap2 = smoothstep(0.022, 0.002, nearTop - p.y + 0.012 * grain);
+        c = mix(c, mix(vec3(0.004, 0.009, 0.018), mix(vec3(0.012, 0.024, 0.048), vec3(0.045, 0.078, 0.140), lit2), cap2), nearFill);
+      }
+      return c;
+    }
+
+    void main(){
+      vec2 p = vUv;
+      vec3 c;
+      if (p.y < uHorizon - 0.002) {
+        c = water(p);                    // nothing of the sky shows through down here
+      } else {
+        c = above(p);
+        if (p.y < uHorizon) c = mix(c, water(p), 1.0 - smoothstep(uHorizon - 0.002, uHorizon, p.y));
+      }
+
+      vec2 v = (p - 0.5) * vec2(uAspect, 1.0);
+      float vig = smoothstep(1.18, 0.20, length(v));
+      c *= mix(0.66, 1.0, vig);
+      c *= mix(0.80, 1.0, smoothstep(0.0, 0.46, p.x));
+
+      gl_FragColor = vec4(c, 1.0);       // the film grain is added when it is put on screen
+    }
+  `,
+  depthTest: false,
+  depthWrite: false,
+});
+
+/* The backdrop is by far the costliest shader, and it only drifts slowly once the camera
+   is still. So it is drawn into a texture: all of it whenever the view changes, otherwise
+   one third per frame. Putting that texture on screen, with the film grain, costs little. */
+const bake = {
+  target: new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }),
+  scene: new THREE.Scene(),
+  key: '',
+  strip: 0,
+};
+{
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), backdropMaterial);
+  quad.frustumCulled = false;
+  bake.scene.add(quad);
+}
+const backdrop = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+  uniforms: { tBaked: { value: bake.target.texture }, uTime: U.time, uRes: backdropMaterial.uniforms.uRes },
+  vertexShader: backdropMaterial.vertexShader,
+  fragmentShader: /* glsl */`
+    precision highp float;
+    varying vec2 vUv;
+    uniform sampler2D tBaked;
+    uniform float uTime;
+    uniform vec2 uRes;
+    float hash21(vec2 p){
+      p = fract(p * vec2(123.34, 456.21));
+      p += dot(p, p + 45.32);
+      return fract(p.x * p.y);
+    }
+    void main(){
+      vec3 c = texture2D(tBaked, vUv).rgb;
+      float g = hash21(vUv * uRes + fract(uTime) * 37.0);
+      c += (g - 0.5) * 0.006;
+      gl_FragColor = vec4(max(c, 0.0), 1.0);
+    }
+  `,
+  depthTest: false,
+  depthWrite: false,
+}));
+backdrop.frustumCulled = false;
+backdrop.renderOrder = -100;
+scene.add(backdrop);
+
+/* =====================================================================
+   SHARED STATE
+   ===================================================================== */
+const PROGRESS = { value: 0 };      // 0..1 growth of the spiral == tree reveal
+const TREE = { H: CONFIG.tree.height, R: CONFIG.tree.radius, TIERS: CONFIG.tree.tiers };
+const treeGroup = new THREE.Group();
+scene.add(treeGroup);
+
+/* =====================================================================
+   TREE — 25 000 silver particles, 12 drooping branch tiers
+   ===================================================================== */
+function treeRadius(h, angle, tier) {
+  const local = h * TREE.TIERS - tier;           // 0 at tier bottom → 1 at tier top
+  const flare = 0.64 + 0.36 * Math.pow(1 - local, 0.75);   // branch skirt: wide, then a notch
+  const tierScale = 1 + 0.055 * Math.sin(tier * 2.4 + 1.3) + 0.025 * Math.sin(tier * 5.1);
+  const ripple = 1 + 0.055 * Math.sin(angle * CONFIG.tree.branches + tier * 3.33) + 0.018 * Math.sin(angle * 3 - 0.6);
+  return (1 - h) * flare * tierScale * ripple;
+}
+
+function buildTree(count) {
+  const rnd = mulberry32(CONFIG.seed);
+  const pos = new Float32Array(count * 3);
+  const col = new Float32Array(count * 3);
+  const scatter = new Float32Array(count * 3);
+  const seed = new Float32Array(count);
+  const size = new Float32Array(count);
+  const bright = new Float32Array(count);
+  const threshold = new Float32Array(count);
+  const angleAttr = new Float32Array(count);
+  const outer = new Float32Array(count);
+
+  for (let i = 0; i < count; i++) {
+    let h = 1 - Math.pow(1 - rnd(), 0.48);
+    const isTip = rnd() < 0.14;
+    if (isTip) {
+      const t = Math.floor(rnd() * TREE.TIERS);
+      h = (t + 0.02 + rnd() * 0.06) / TREE.TIERS;
+    }
+    let angle = rnd() * TAU;
+    const tier = Math.min(TREE.TIERS - 1, Math.floor(h * TREE.TIERS));
+    const local = h * TREE.TIERS - tier;
+    if (isTip || rnd() < 0.38) {
+      const k = Math.floor(rnd() * CONFIG.tree.branches);
+      angle = (k / CONFIG.tree.branches) * TAU + tier * 0.37 + (rnd() - 0.5) * (isTip ? 0.52 : 0.36);
+    }
+
+    const shell = isTip || rnd() < 0.78;
+    const rf = isTip ?
