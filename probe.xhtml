@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head><meta charset="utf-8" /><title>probe</title></head>
+<body><pre id="o">run</pre>
+<script type="text/javascript"><![CDATA[
+(async()=>{
+  var o=document.getElementById("o");
+  var log=function(s){o.textContent+=s+"\n";};
+  try{
+    var r1=await fetch("https://cdn.jsdelivr.net/gh/yunguan12/christmas-tree@main/app_p06.txt");
+    var t=await r1.text();
+    log("P06 "+r1.status+" len="+t.length);
+    log("newURL="+(t.indexOf("santa_20k.opus")>=0));
+    log("fb="+(t.indexOf("SONG_FALLBACK")>=0));
+    var r2=await fetch("https://cdn.jsdelivr.net/gh/yunguan12/christmas-tree@main/santa_20k.opus");
+    var b=await r2.arrayBuffer();
+    log("OPUS "+r2.status+" bytes="+b.byteLength);
+  }catch(e){log("ERR "+e.message);}
+})();
+]]></script>
+</body></html>
