@@ -1,0 +1,569 @@
+f (m[4]) color = 'rgba(190,226,255,0.9)';
+      ctx.fillStyle = color;
+      ctx.fillText(m[0], x, baseline);
+      x += m[0].length * charW;
+      last = m.index + m[0].length;
+    }
+    if (last < textLine.length) {
+      ctx.fillStyle = 'rgba(206,222,244,0.78)';
+      ctx.fillText(textLine.slice(last), x, baseline);
+    }
+  }
+
+  codeTexture = new THREE.CanvasTexture(cv);
+  codeTexture.colorSpace = THREE.SRGBColorSpace;
+  codeTexture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  codeTexture.minFilter = THREE.LinearFilter;
+  codeTexture.magFilter = THREE.LinearFilter;
+  codeTexture.generateMipmaps = false;
+  codeTexture.wrapT = THREE.RepeatWrapping;
+
+  codeMesh = screenPlane(codeTexture, 31);
+  codeMesh.visible = false;
+  placeOverlays();
+}
+
+function setCode(on) {
+  codeOn = on;
+  if (on) ensureCodePanel();
+  const btn = document.getElementById('btnSource');
+  if (btn) btn.classList.toggle('is-on', on);
+}
+
+/* =====================================================================
+   UPDATERS
+   ===================================================================== */
+const tmpVec = new THREE.Vector3();
+
+function updateStar(t) {
+  let scale, burst;
+
+  if (t < TL.intro) {
+    const tw = twinkle(2.1, t * 2.4);
+    scale = 0.66 * (0.94 + 0.10 * tw);
+    burst = 0.10 + 0.08 * tw;
+  } else if (t < TL.flight) {
+    scale = lerp(0.66, 0.72, easeOut((t - TL.intro) / (TL.flight - TL.intro)));
+    burst = 0.14;
+  } else if (t < TL.grow) {
+    scale = 0.60 + 0.08 * Math.sin(t * 2.2);
+    burst = 0.20;
+  } else {
+    const settle = smoothstep(TL.grow, TL.grow + 0.45, t);
+    const pop = Math.sin(clamp01((t - TL.grow) / 0.9) * Math.PI);
+    scale = 0.68 + 0.32 * settle + pop * 0.30;
+    burst = smoothstep(TL.grow, TL.grow + 0.42, t);
+  }
+
+  starPath(t, starGroup.position);
+  starGroup.scale.setScalar(scale);
+  starMesh.material.uniforms.uBright.value = 0.82 + burst * 0.24 + 0.05 * Math.sin(t * 2.1);
+  starGlowMaterial.uniforms.uBurst.value = burst;
+  starGlowMaterial.uniforms.uOpacity.value = 1;
+}
+
+function updateSparks(t) {
+  const age = t - TL.grow;
+  const p = sparks.geometry.attributes.position.array;
+  const a = sparks.geometry.attributes.aAlpha.array;
+  const alive = age >= 0 && age <= 1.5;
+  for (let i = 0; i < SPARK_COUNT; i++) {
+    if (!alive) { a[i] = 0; continue; }
+    const s = sparkPoint(i, age);
+    p[i * 3] = BURST_CENTER.x + s.x;
+    p[i * 3 + 1] = BURST_CENTER.y + s.y;
+    p[i * 3 + 2] = BURST_CENTER.z;
+    a[i] = Math.pow(1 - age / 1.5, 1.7) * smoothstep(0.0, 0.18, age);
+  }
+  sparks.geometry.attributes.position.needsUpdate = true;
+  sparks.geometry.attributes.aAlpha.needsUpdate = true;
+}
+
+function updateOrnaments(t) {
+  const spin = treeGroup.rotation.y - cameraMove(t).yaw;       // as seen from the camera
+  for (let i = 0; i < ornaments.length; i++) {
+    const o = ornaments[i];
+    const fade = smoothstep(o.appear, o.appear + 0.55, t);
+    if (fade <= 0.001) { o.group.visible = false; continue; }
+    o.group.visible = true;
+
+    const facing = Math.sin(o.angle - spin);
+    const dim = 0.10 + 0.90 * smoothstep(-0.5, 0.55, facing);
+    const op = fade * dim;
+
+    if (o.material.uniforms) o.material.uniforms.uOpacity.value = op;
+    else o.material.opacity = op;
+    if (o.group.userData.extraMaterial) o.group.userData.extraMaterial.uniforms.uOpacity.value = op;
+    if (o.glow) o.glow.material.opacity = op * 0.26;
+
+    /* flat snowflakes counter-rotate so they never turn edge-on into a bright line */
+    if (o.type === 'flake') o.group.rotation.y = -spin;      // cancels out to face the viewer
+
+    const tapped = pointerDt > 0 && o.tappedAt !== undefined ? clamp01((performance.now() - o.tappedAt) / 700) : 1;
+    const s = (0.7 + 0.3 * fade) * (1 + 0.45 * Math.sin(tapped * Math.PI));
+    o.group.scale.setScalar(s);
+  }
+}
+
+function updateSnow(t) {
+  const places = snowPlaces(t);
+  [snow, snowTurned].forEach((points, copy) => {
+    const place = places[copy];
+    points.visible = place.opacity > 0.003;
+    if (!points.visible) return;
+    points.material.uniforms.uOpacity.value = place.opacity;
+    const out = points.geometry.attributes.position.array;
+    for (let i = 0; i < SNOW_COUNT; i++) {
+      const d = snowDrop(i, t);
+      const [wx, wz] = placeSnow(d.x, d.z, place);
+      const aloft = (d.y + 0.08) / (VIEW.snowTop + 0.08);          // 1 at the top of the fall
+      const y = d.y + (liftTop(wx, wz, VIEW.snowTop, place.high) - VIEW.snowTop) * aloft;
+      const p = nudge(snowPush, copy * SNOW_COUNT + i, wx, y, wz);
+      out[i * 3] = p.x;
+      out[i * 3 + 1] = p.y;
+      out[i * 3 + 2] = p.z;
+    }
+    points.geometry.attributes.position.needsUpdate = true;
+  });
+}
+
+function updateRipples(t) {
+  const p = ripple.geometry.attributes.position.array;
+  const a = ripple.geometry.attributes.aAlpha.array;
+  const base = smoothstep(TL.flight - 0.4, TL.flight + 1.4, t);
+  for (let ring = 0; ring < RIPPLE_RINGS; ring++) {
+    for (let i = 0; i < RIPPLE_PER; i++) {
+      const idx = ring * RIPPLE_PER + i;
+      const rp = ripplePoint(ring, i, t);
+      p[idx * 3] = rp.x;
+      p[idx * 3 + 1] = 0.006;
+      p[idx * 3 + 2] = rp.z;
+      const back = 0.22 + 0.78 * smoothstep(-1.3, 0.1, rp.z);
+      a[idx] = rp.alpha * base * back;
+    }
+  }
+  ripple.geometry.attributes.position.needsUpdate = true;
+  ripple.geometry.attributes.aAlpha.needsUpdate = true;
+}
+
+function updateTrail(t) {
+  const p = trail.geometry.attributes.position.array;
+  const a = trail.geometry.attributes.aAlpha.array;
+  const end = TL.grow + 0.4;
+  trail.visible = t > TL.intro && t < end;
+  if (!trail.visible) return;
+  const fade = 1 - smoothstep(TL.grow, end, t);
+  for (let i = 0; i < TRAIL_COUNT; i++) {
+    const tt = t - i * 0.0011;
+    const pt = starPath(tt, tmpVec);
+    p[i * 3] = pt.x;
+    p[i * 3 + 1] = pt.y;
+    p[i * 3 + 2] = pt.z;
+    a[i] = tt > TL.intro ? Math.pow(1 - i / TRAIL_COUNT, 1.6) * 0.24 * fade : 0;
+  }
+  trail.geometry.attributes.position.needsUpdate = true;
+  trail.geometry.attributes.aAlpha.needsUpdate = true;
+}
+
+const BEAD_COUNT = 3;
+const beadPoints = makeSoftPoints(BEAD_COUNT, 1);
+beadPoints.renderOrder = 7;
+treeGroup.add(beadPoints);
+{
+  const c = beadPoints.geometry.attributes.aColor.array;
+  const s = beadPoints.geometry.attributes.aSize.array;
+  for (let i = 0; i < BEAD_COUNT; i++) {
+    c[i * 3] = 0.92; c[i * 3 + 1] = 0.97; c[i * 3 + 2] = 1.0;
+    s[i] = 9 + i * 2;
+  }
+}
+
+function updateBeads(t) {
+  const on = smoothstep(TL.reveal - 0.4, TL.reveal + 0.6, t);
+  const p = beadPoints.geometry.attributes.position.array;
+  const a = beadPoints.geometry.attributes.aAlpha.array;
+  for (let i = 0; i < BEAD_COUNT; i++) {
+    const h = fract(t * 0.042 + i / BEAD_COUNT);
+    spiralPoint(h, tmpVec);
+    p[i * 3] = tmpVec.x;
+    p[i * 3 + 1] = tmpVec.y;
+    p[i * 3 + 2] = tmpVec.z;
+    const pulse = 0.6 + 0.4 * twinkle(i * 2.3 + 1.0, t * 3.0);
+    a[i] = on * pulse;
+  }
+  beadPoints.geometry.attributes.position.needsUpdate = true;
+  beadPoints.geometry.attributes.aAlpha.needsUpdate = true;
+}
+
+function updateGreeting(t) {
+  const a = smoothstep(TL.reveal - 1.5, TL.reveal - 0.05, t);
+  greeting.material.opacity = a * (0.93 + 0.07 * Math.sin(t * 0.8));
+}
+
+function updateCode(t) {
+  if (!codeMesh) return;
+  /* the source steps back while the finale picture shares its corner */
+  const year = finaleZone(t);
+  codeMesh.visible = codeFade > 0.002;
+  codeMesh.material.opacity = codeFade * (1 - 0.9 * (year ? year.weight : 0));
+  if (codeFade > 0.002 && codeTexture) {
+    codeTexture.offset.y = 1 - codeTexture.repeat.y - ((t * CONFIG.code.scroll) % 1);
+  }
+}
+
+const homeTurn = new THREE.Quaternion();
+const footVec = new THREE.Vector3();
+
+/* place the camera for time t; once the opening is over this is exactly the home view */
+function applyCamera(t) {
+  const { high, yaw } = cameraMove(t);
+  const M = CONFIG.opening;
+  const homeRise = Math.atan2(CAM.height, CAM.distance);
+  const reach = Math.hypot(CAM.distance, CAM.height) * Math.pow(lerp(M.zoom[0], M.zoom[1], VIEW.portrait), high);
+  const rise = lerp(homeRise, M.elevation * DEG, high);
+  const footV = lerp(M.treeFoot[0], M.treeFoot[1], VIEW.portrait);
+  /* the framing is set by where the foot of the tree sits, so it glides evenly down the screen */
+  const below = lerp(homeRise + VIEW.pitch, Math.atan((0.5 - footV) * 2 * VIEW.tanHalf), high);
+  const pitch = below - rise;
+  const back = reach * Math.cos(rise);
+  const height = reach * Math.sin(rise);
+  const aim = VIEW.aimX * (1 - high);
+
+  camera.position.set(Math.sin(yaw) * back, height, Math.cos(yaw) * back);
+  camera.lookAt(Math.cos(yaw) * aim, height + Math.tan(pitch) * back, -Math.sin(yaw) * aim);
+  camera.updateMatrixWorld();
+
+  starGroup.quaternion.copy(homeTurn.copy(homeCamera.quaternion).invert()).premultiply(camera.quaternion);
+  ripple.rotation.y = yaw;
+
+  /* the tree shaders shade front and back around this depth */
+  const depth = (view) => -footVec.set(0, TREE.H * 0.45, 0).applyMatrix4(view.matrixWorldInverse).z;
+  const camDist = CAM.distance + depth(camera) - depth(homeCamera);
+  for (const m of [treeMaterial, treeHaloMaterial, spiralMaterial]) m.uniforms.uCamDist.value = camDist;
+
+  const u = backdropMaterial.uniforms;
+  const horizon = 0.5 - 0.5 * (Math.tan(pitch) / VIEW.tanHalf);
+  u.uHorizon.value = horizon;
+  u.uLift.value = horizon - VIEW.horizon;
+  u.uHigh.value = high;
+  u.uPan.value = -yaw / (2 * Math.atan(VIEW.tanHalf * VIEW.aspect));
+  u.uGlowX.value = VIEW.glowX * (reach / Math.hypot(CAM.distance, CAM.height));
+  footVec.set(0, 0.02, 0).project(camera);
+  u.uTreeBase.value.set(footVec.x * 0.5 + 0.5, footVec.y * 0.5 + 0.5);
+}
+
+function bakeBackdrop() {
+  const { target } = bake;
+  const w = composer.readBuffer.width, h = composer.readBuffer.height;
+  if (target.width !== w || target.height !== h) { target.setSize(w, h); bake.key = ''; }
+  const u = backdropMaterial.uniforms;
+  const key = [u.uHorizon, u.uPan, u.uLift, u.uHigh, u.uSkySpan, u.uTreeGlow, u.uAspect, u.uWide, u.uGlowX]
+    .map((x) => x.value).concat(u.uTreeBase.value.x, u.uTreeBase.value.y, w, h).join();
+  /* outside the live loop (stills, export) every frame is drawn whole, so it can be reproduced */
+  const whole = pointerDt <= 0 || key !== bake.key;
+  bake.key = key;
+  target.scissorTest = !whole;
+  if (!whole) {
+    bake.strip = (bake.strip + 1) % 3;
+    const low = Math.floor((h * bake.strip) / 3);
+    target.scissor.set(0, low, w, Math.floor((h * (bake.strip + 1)) / 3) - low);
+  }
+  renderer.setRenderTarget(target);
+  renderer.render(bake.scene, camera);
+  renderer.setRenderTarget(null);
+}
+
+function render(t) {
+  applyCamera(t);
+  U.time.value = t;
+  dustPoints.rotation.y = (t * TAU) / DUST.period;
+  dustPoints.material.uniforms.uOpacity.value = 0.72 + 0.28 * cameraMove(t).high;
+  PROGRESS.value = growthProgress(t);
+  backdropMaterial.uniforms.uTreeGlow.value = smoothstep(TL.flight - 0.3, TL.grow, t);
+  treeGroup.rotation.y = spinAngle(t);
+  mirrorGroup.rotation.y = treeGroup.rotation.y;
+
+  updateStar(t);
+  updateSparks(t);
+  updateOrnaments(t);
+  updateSnow(t);
+  updateRipples(t);
+  updateTrail(t);
+  updateMeteor(t);
+  updateBeads(t);
+  updateGreeting(t);      // lettering first: the flakes keep clear of it
+  updateCode(t);
+  updateFlakes(t);
+  updateFireworks(t);
+  updateWishBurst(t);
+  updateFinale(t);
+
+  bakeBackdrop();
+  composer.render();
+}
+
+/* =====================================================================
+   LAYOUT
+   ===================================================================== */
+/* recompose camera, backdrop and overlays for a frame of this aspect.
+   At 16:9 every value equals the original desktop composition. */
+function applyView(aspect) {
+  const D = CAM.distance;
+  const portrait = 1 - smoothstep(0.7, 1.4, aspect);
+  const tanHalf = Math.max(BASE_TAN * lerp(1, 1.25, portrait), CAM.fitHalfWidth / (D * aspect));
+  const half = Math.atan(tanHalf);
+  const horizon = lerp(HORIZON_UV, 0.372, portrait);
+  const pitch = Math.atan((0.5 - horizon) * 2 * tanHalf);
+  const aimX = CAM.aimX * smoothstep(1.0, ASPECT, aspect);
+  const topAt = (dist) => CAM.height + Math.tan(pitch + half) * dist;
+  Object.assign(VIEW, {
+    aspect, tanHalf, half, pitch, aimX, portrait, horizon,
+    spread: clamp(aspect, 0.45, 1),
+    snowX: Math.min(1, (tanHalf * aspect) / (BASE_TAN * ASPECT)),
+    snowTop: Math.max(3.2, topAt(D + 1.7) + 0.1),
+    ringTop: Math.max(3.0, topAt(D + 1.0) + 0.1),
+  });
+
+  camera.fov = (2 * half) / DEG;
+  camera.aspect = aspect;
+  camera.position.set(0, CAM.height, D);
+  camera.lookAt(aimX, CAM.height + Math.tan(pitch) * D, 0);
+  camera.updateProjectionMatrix();
+  camera.updateMatrixWorld();
+  homeCamera.copy(camera, false);
+
+  const u = backdropMaterial.uniforms;
+  u.uAspect.value = aspect;
+  u.uHorizon.value = horizon;
+  u.uWide.value = Math.min(1, lerp(1, aspect / ASPECT, 0.6));
+  VIEW.glowX = Math.min(1, aspect / ASPECT) * (tanHalf / BASE_TAN);
+  u.uSkySpan.value = 1 - horizon;
+  placeOverlays();                          // measured against the home view
+}
+
+function sizeBuffers(w, h, dpr) {
+  renderer.setPixelRatio(dpr);
+  renderer.setSize(w, h, false);
+  composer.setPixelRatio(dpr);
+  composer.setSize(w, h);
+  U.pixelRatio.value = dpr;
+  /* a wider lens draws the world smaller, so point sprites shrink with it */
+  U.viewScale.value = clamp((h / 900) * (BASE_TAN / VIEW.tanHalf), 0.34, 1.3);
+  backdropMaterial.uniforms.uRes.value.set(w * dpr, h * dpr);
+}
+
+function pixelRatioNow() {
+  return [BASE_DPR, Math.min(BASE_DPR, 1.25), 1][QUALITY.level];
+}
+
+/* draw fewer particles at lower quality steps */
+function setDrawRanges() {
+  const share = [1, 0.75, 0.55][QUALITY.level];
+  for (const points of [tree, snow, snowTurned, bigFlakes, flakesTurned, dustPoints]) {
+    points.geometry.setDrawRange(0, Math.floor(points.geometry.attributes.position.count * share));
+  }
+}
+
+function layout() {
+  if (exporting) return;
+  const fill = matchMedia('(pointer: coarse)').matches || innerWidth < innerHeight;
+  document.body.classList.toggle('is-fill', fill);
+  VIEW.compact = fill;
+  const rect = canvas.getBoundingClientRect();
+  const w = Math.max(1, Math.round(rect.width));
+  const h = Math.max(1, Math.round(rect.height));
+  applyView(w / h);
+  sizeBuffers(w, h, pixelRatioNow());
+}
+
+window.addEventListener('resize', layout);
+window.addEventListener('orientationchange', layout);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', layout);
+
+/* =====================================================================
+   SOUND — synthesised in the browser (no audio files). The score is an
+   orchestral arrangement of two public-domain carols: the "Carol of the
+   Bells" figure builds under the climbing star, and "Joy to the World"
+   breaks out as it lights the tree. It is rendered once into a buffer that
+   follows the timeline; chimes and fireworks are added live.
+   ===================================================================== */
+/* 歌曲对齐：圣诞树完全显形(t=TL.grow=7.0s)时，Santa Tell Me 正好播到 SONG_CUE 秒。
+   SONG_CUE = 164 ≈ 2:44，即 final chorus "Santa tell me if you're really there" 全曲高潮第一拍。
+   想换高潮点改这个数即可：0:52 副歌1=52，2:26 bridge=146，2:44 最终副歌=164 */
+const SONG_CUE = 164;
+
+const VOLUME = 0.52;      // leaves room for the limiter's make-up gain
+const sound = { ctx: null, master: null, tape: null, noise: null, on: true, cursor: 0, music: null, musicReady: null, voice: null };
+
+const SCORE = {
+  hit: TL.grow,                                      // the star reaches the crown
+  arrive: CONFIG.finale.start + CONFIG.finale.rise,  // the year bursts into view
+  every: CONFIG.finale.every,
+  get loopStart() { return this.arrive + this.every; },
+  get loopEnd() { return this.arrive + this.every * 2; },
+};
+
+/* the instruments, all built from oscillators and noise inside a synthetic hall;
+   only notes starting between 'from' and 'until' are played, on a clock set to 'from' */
+function orchestra(ctx, from, until) {
+  const rate = ctx.sampleRate;
+  const rnd = mulberry32(CONFIG.seed + 2400);
+  const hz = (m) => 440 * Math.pow(2, (m - 69) / 12);
+
+  const out = ctx.destination;
+
+  const tail = ctx.createBuffer(2, Math.ceil(rate * 2.8), rate);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = tail.getChannelData(ch);
+    let soft = 0;
+    for (let i = 0; i < d.length; i++) {
+      soft += (rnd() * 2 - 1 - soft) * 0.45;
+      d[i] = soft * Math.pow(1 - i / d.length, 2.6) * Math.min(1, i / (rate * 0.018));
+    }
+  }
+  const hall = ctx.createConvolver();
+  hall.buffer = tail;
+  const send = ctx.createGain();
+  send.gain.value = 0.5;
+  send.connect(hall);
+  hall.connect(out);
+
+  const noise = ctx.createBuffer(1, rate * 4, rate);
+  { const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = rnd() * 2 - 1; }
+
+  /* a level that rises, holds and dies away, placed left-right in the hall */
+  function shape(at, peak, attack, hold, release, pan = 0) {
+    const g = ctx.createGain();
+    const top = at + attack, fall = at + Math.max(attack, hold);
+    g.gain.setValueAtTime(0.0001, at);
+    g.gain.linearRampToValueAtTime(peak, top);
+    g.gain.setValueAtTime(peak, fall);
+    g.gain.exponentialRampToValueAtTime(0.0001, fall + release);
+    let end = g;
+    if (pan && ctx.createStereoPanner) {
+      end = ctx.createStereoPanner();
+      end.pan.value = pan;
+      g.connect(end);
+    }
+    end.connect(out);
+    end.connect(send);
+    return g;
+  }
+  function filter(type, freq, into, q = 0.7) {
+    const f = ctx.createBiquadFilter();
+    f.type = type; f.frequency.value = freq; f.Q.value = q;
+    f.connect(into);
+    return f;
+  }
+  function osc(type, freq, at, stop, into, detune = 0, vibrato = null) {
+    const o = ctx.createOscillator();
+    o.type = type; o.frequency.value = freq; o.detune.value = detune;
+    if (vibrato) vibrato.connect(o.detune);
+    o.connect(into);
+    o.start(at); o.stop(stop);
+    return o;
+  }
+  function wobble(at, stop, speed, cents) {
+    const depth = ctx.createGain();
+    depth.gain.value = cents;
+    osc('sine', speed, at, stop, depth);
+    return depth;
+  }
+  function rush(at, stop, into) {
+    const s = ctx.createBufferSource();
+    s.buffer = noise; s.loop = true;
+    s.connect(into);
+    s.start(at, (at * 0.37) % 3); s.stop(stop);
+  }
+
+  const kit = {
+    strings(m, at, length, gain, { attack = 0.22, release = 0.6, bright = 2800, pan = 0 } = {}) {
+      const stop = at + Math.max(attack, length) + release;
+      const f = filter('lowpass', bright, shape(at, gain * 0.34, attack, length, release, pan));
+      const vib = wobble(at, stop, 5.3, 6);
+      for (const d of [-11, 0, 10]) osc('sawtooth', hz(m), at, stop, f, d, vib);
+    },
+    brass(m, at, length, gain, { attack = 0.05, release = 0.35, pan = 0 } = {}) {
+      const stop = at + Math.max(attack, length) + release;
+      const f = filter('lowpass', 500, shape(at, gain * 0.42, attack, length, release, pan), 0.9);
+      f.frequency.setValueAtTime(500, at);
+      f.frequency.linearRampToValueAtTime(Math.min(5200, 900 + hz(m) * 6), at + attack + 0.05);
+      f.frequency.exponentialRampToValueAtTime(Math.min(3000, 600 + hz(m) * 3.5), at + attack + 0.55);
+      osc('sawtooth', hz(m), at, stop, f, -6);
+      osc('sawtooth', hz(m), at, stop, f, 7);
+      if (m >= 50) {                                       // an octave below, unless that is mere rumble
+        const low = ctx.createGain(); low.gain.value = 0.3; low.connect(f);
+        osc('square', hz(m) / 2, at, stop, low);
+      }
+    },
+    choir(m, at, length, gain, { attack = 0.3, release = 0.8, pan = 0 } = {}) {
+      const stop = at + Math.max(attack, length) + release;
+      const body = shape(at, gain, attack, length, release, pan);
+      const voices = ctx.createGain();
+      for (const [freq, q, level] of [[780, 7, 1], [1180, 8, 0.7], [2850, 11, 0.3]]) {   // an open "ah"
+        const part = ctx.createGain(); part.gain.value = level; part.connect(body);
+        voices.connect(filter('bandpass', freq, part, q));
+      }
+      const vib = wobble(at, stop, 4.7, 15);
+      for (const d of [-15, 1, 14]) osc('sawtooth', hz(m), at, stop, voices, d, vib);
+    },
+    pluck(m, at, gain, pan = 0) {
+      const g = shape(at, gain, 0.005, 0.005, 0.7, pan);
+      osc('triangle', hz(m), at, at + 0.75, g);
+      const high = ctx.createGain(); high.gain.value = 0.35; high.connect(g);
+      osc('sine', hz(m + 12), at, at + 0.75, high);
+    },
+    bell(m, at, gain, length = 2.4, pan = 0) {
+      [[1, 1, 1], [2.76, 0.32, 0.55], [5.4, 0.12, 0.3]].forEach(([ratio, level, share]) => {
+        osc('sine', hz(m) * ratio, at, at + length * share + 0.1, shape(at, gain * level, 0.006, 0.006, length * share, pan));
+      });
+    },
+    timpani(m, at, gain) {
+      for (const [ratio, level] of [[1, 1], [1.5, 0.35]]) {
+        const o = osc('sine', hz(m) * ratio * 1.3, at, at + 1.2, shape(at, gain * level, 0.004, 0.004, 1.1 / ratio, -0.25));
+        o.frequency.setValueAtTime(hz(m) * ratio * 1.3, at);
+        o.frequency.exponentialRampToValueAtTime(hz(m) * ratio, at + 0.08);
+      }
+      rush(at, at + 0.2, filter('lowpass', 420, shape(at, gain * 0.5, 0.003, 0.003, 0.14, -0.25)));
+    },
+    impact(at, gain) {
+      const o = osc('sine', 78, at, at + 2.6, shape(at, gain, 0.006, 0.05, 2.4));
+      o.frequency.setValueAtTime(78, at);
+      o.frequency.exponentialRampToValueAtTime(34, at + 0.55);
+      const f = filter('lowpass', 1400, shape(at, gain * 0.6, 0.004, 0.02, 1.0));
+      f.frequency.setValueAtTime(1400, at);
+      f.frequency.exponentialRampToValueAtTime(90, at + 0.9);
+      rush(at, at + 1.1, f);
+    },
+    crash(at, gain, length = 3.4) {
+      rush(at, at + length + 0.1, filter('highpass', 4200, shape(at, gain, 0.006, 0.03, length, 0.2)));
+      rush(at + 0.003, at + length * 0.6 + 0.1, filter('bandpass', 6800, shape(at + 0.003, gain * 0.7, 0.006, 0.03, length * 0.55, -0.3), 1.4));
+    },
+    /* cymbal rising into the next downbeat */
+    swell(start, crest, gain) {
+      const g = shape(start, gain, crest - start, crest - start, 0.1);
+      g.gain.cancelScheduledValues(0);
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.exponentialRampToValueAtTime(gain, crest);
+      g.gain.exponentialRampToValueAtTime(0.0001, crest + 0.12);
+      const f = filter('highpass', 2000, g);
+      f.frequency.setValueAtTime(2000, start);
+      f.frequency.exponentialRampToValueAtTime(6500, crest);
+      rush(start, crest + 0.15, f);
+    },
+  };
+
+  /* keep to this slice: 'times' lists which arguments are moments in the score */
+  for (const [name, times] of [['strings', [1]], ['brass', [1]], ['choir', [1]], ['pluck', [1]], ['bell', [1]],
+    ['timpani', [1]], ['impact', [0]], ['crash', [0]], ['swell', [0, 1]]]) {
+    const play = kit[name];
+    kit[name] = (...args) => {
+      const start = args[times[0]];
+      if (start < from || start >= until) return;
+      for (const i of times) args[i] -= from;
+      play(...args);
+    };
+  }
+  kit.roll = (m, start, end, quiet, loud) => {
+    for (let x = start; x < end - 0.04; x += 0.072) {
+      kit.timpani(m
