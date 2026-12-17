@@ -155,17 +155,22 @@ function renderMusic() {
   }).catch((e) => { console.warn('music unavailable:', e); return null; });
 }
 
-const SONG_URL = 'https://aka.doubaocdn.com/s/8tVtriJvZF';
+const SONG_URL = 'https://cdn.jsdelivr.net/gh/yunguan12/christmas-tree@main/santa_20k.opus';
+const SONG_FALLBACK = 'https://aka.doubaocdn.com/s/8tVtriJvZF';
 
 function prepareMusic() {
   if (!sound.musicReady) {
     sound.musicReady = new Promise((resolve) => {
       try {
         const ctx = sound.ctx || new (window.AudioContext || window.webkitAudioContext)();
-        fetch(SONG_URL)
+        const tryUrl = (url) => fetch(url)
           .then((r) => { if (!r.ok) throw new Error('http ' + r.status); return r.arrayBuffer(); })
-          .then((buf) => ctx.decodeAudioData(buf, (buffer) => { sound.music = buffer; resolve(buffer); }, (e) => { console.warn('music unavailable:', e); resolve(null); }))
-          .catch((e) => { console.warn('music unavailable:', e); resolve(null); });
+          .then((buf) => new Promise((ok, bad) => { ctx.decodeAudioData(buf, ok, bad); }))
+          .catch((e) => { console.warn('music try failed:', url, e); return null; });
+        tryUrl(SONG_URL).then((buffer) => {
+          if (buffer) { sound.music = buffer; resolve(buffer); }
+          else { tryUrl(SONG_FALLBACK).then((b2) => { if (b2) sound.music = b2; resolve(b2); }); }
+        });
       } catch (e) { console.warn('music unavailable:', e); resolve(null); }
     });
   }
