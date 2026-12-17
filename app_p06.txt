@@ -183,7 +183,7 @@ function prepareMusic() {
             tryUrl(SONG_FALLBACK, 15000).then((b2) => {
               if (b2) { sound.music = b2; resolve(b2); }
               else {
-                tryUrl(SONG_FALLBACK2, 20000, FB2_HEADERS).then((b3) => {
+                tryUrl(SONG_FALLBACK2, 45000, FB2_HEADERS).then((b3) => {
                   if (b3) { sound.music = b3; }
                   else { sound.musicReady = null; }
                   resolve(b3);
