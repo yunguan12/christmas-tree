@@ -273,8 +273,8 @@ function updateFinale(t) {
       out.put(u, v, color, size * (VIEW.aspect < 1 ? 0.85 : 1), twinkling * (1 - fall / FIN.fade) * 0.9);
     }
   };
-  picture(finaleShape.text, L.text, FIN_GOLD, 5.2);
-  picture(finaleShape.heart, L.heart, FIN_PINK, 5.0);
+  picture(finaleShape.text, L.text, FIN_GOLD, 7.8);
+  picture(finaleShape.heart, L.heart, FIN_PINK, 7.5);
 
   for (const at of [L.text, L.heart]) {
     for (let j = 0; j < FW_ROCKET; j++) {
