@@ -1,0 +1,381 @@
+or.from.x + (meteor.to.x - meteor.from.x) * f,
+    meteor.from.y + (meteor.to.y - meteor.from.y) * f,
+    meteor.from.z + (meteor.to.z - meteor.from.z) * f
+  );
+  tmpVec.project(camera);
+  out.u = tmpVec.x * 0.5 + 0.5;
+  out.v = tmpVec.y * 0.5 + 0.5;
+  return true;
+}
+
+function meteorHit(u, v, reach) {
+  if (!meteor || meteor.caught) return false;
+  const m = { u: 0, v: 0 };
+  if (!meteorScreenPos(m)) return false;
+  return Math.hypot((m.u - u) * VIEW.aspect, m.v - v) < reach;
+}
+
+function hitMeteor(u, v, x, y) {
+  meteor.caught = true;
+  wishBurst = { u, v, next: clockT + 0.16, left: 9 };
+  launchUserShell(u, v);                               // 第一发，带音效
+  showNote('愿你所念，皆如星河', x, y);
+  if (sound.ctx && sound.on) bell(sound.ctx.currentTime, 96, 0.3);
+}
+
+function updateWishBurst(t) {
+  if (!wishBurst) return;
+  while (wishBurst.left > 0 && t >= wishBurst.next) {
+    const u = clamp(wishBurst.u + (Math.random() - 0.5) * 0.26, 0.06, 0.94);
+    const v = clamp(wishBurst.v + (Math.random() - 0.5) * 0.18, VIEW.horizon + 0.12, 0.94);
+    launchUserShell(u, v, wishBurst.left === 1);       // 最后一发带音效收尾
+    wishBurst.next += 0.18;
+    wishBurst.left--;
+  }
+  if (wishBurst.left === 0) wishBurst = null;
+}
+
+function launchUserShell(u, v, loud) {
+  const shot = { id: userCount, at: clockT, u: clamp(u, 0.06, 0.94), v: clamp(v, VIEW.horizon + 0.12, 0.94) };
+  userShells[userCount % USER_SLOTS] = shot;
+  userCount++;
+  if (loud !== false && sound.ctx && sound.on) {
+    hiss(sound.ctx.currentTime, 0.45, 0.04, 'bandpass', 600, 2400, 0.15);
+    boom(sound.ctx.currentTime + 0.45, 0.65);
+  }
+}
+
+function pointOnFrame(e) {
+  const r = canvas.getBoundingClientRect();
+  return { u: (e.clientX - r.left) / r.width, v: 1 - (e.clientY - r.top) / r.height };
+}
+
+function handleTap(e) {
+  if (exporting || !gate.hidden) return;
+  if (wakeTap) { wakeTap = false; return; }     // 这一下只负责唤出按钮
+  const touch = e.pointerType === 'touch';
+  const { u, v } = pointOnFrame(e);
+  const hit = ornamentAt(u, v, touch ? 0.035 : 0.025);
+  if (starHit(u, v, touch ? 0.075 : 0.06)) showStarWish(e.clientX, e.clientY);
+  else if (meteorHit(u, v, touch ? 0.14 : 0.11)) hitMeteor(u, v, e.clientX, e.clientY);
+  else if (hit) showWish(hit, e.clientX, e.clientY);
+  else if (playing && v > VIEW.horizon + 0.06) launchUserShell(u, v);
+  else if (touch) toggleUI();                                // 按钮已显示时，点一下空白再收起
+}
+
+/* a short, still press is a tap; on touch, press fires a shell and dragging fires them along the finger trail */
+let tapStart = null;
+let dragFire = null;
+let wakeTap = false;   // 唤出按钮的那一下：只显示按钮，不触发其它交互
+canvas.addEventListener('pointerdown', (e) => {
+  const et = document.getElementById('endTitle');
+  if (et && et.classList.contains('is-on')) et.classList.remove('is-on');
+  tapStart = e.button === 0 ? { x: e.clientX, y: e.clientY, at: performance.now() } : null;
+  if (!exporting && !gate.hidden) {
+    if (ui.classList.contains('is-hidden')) { ui.classList.remove('is-hidden'); wakeTap = true; }
+    else wakeTap = false;
+  }
+  if (e.pointerType === 'touch' && !exporting && !gate.hidden && playing) {
+    const { u, v } = pointOnFrame(e);
+    if (v > VIEW.horizon + 0.06 && !ornamentAt(u, v, 0.035) && !starHit(u, v, 0.075) && !meteorHit(u, v, 0.14)) {
+      dragFire = { x: e.clientX, y: e.clientY };
+      launchUserShell(u, v);
+    }
+  }
+});
+canvas.addEventListener('pointerup', (e) => {
+  if (!tapStart) return;
+  const still = Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) < 10;
+  if (still && performance.now() - tapStart.at < 350) handleTap(e);
+  wakeTap = false;
+  tapStart = null;
+  dragFire = null;
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'mouse') {
+    const { u, v } = pointOnFrame(e);
+    canvas.style.cursor = ornamentAt(u, v, 0.025) ? 'pointer' : '';
+  }
+  if (dragFire && e.pointerType === 'touch') {
+    const dx = e.clientX - dragFire.x, dy = e.clientY - dragFire.y;
+    if (dx * dx + dy * dy > 484) {              // finger moves ~22px: fire another shell
+      const { u, v } = pointOnFrame(e);
+      if (v > VIEW.horizon + 0.06) launchUserShell(u, v);
+      dragFire.x = e.clientX;
+      dragFire.y = e.clientY;
+    }
+  }
+});
+
+btnSound.addEventListener('click', () => setSound(!sound.on));
+btnCustom.addEventListener('click', openEditor);
+field('btnHint').addEventListener('click', () => { hintPanel.hidden = !hintPanel.hidden; });
+field('btnHintClose').addEventListener('click', () => { hintPanel.hidden = true; });
+field('btnStart').addEventListener('click', startShow);
+field('btnClose').addEventListener('click', () => { custom.hidden = true; });
+field('customForm').addEventListener('submit', applyEditor);
+
+btnPause.addEventListener('click', togglePause);
+btnReplay.addEventListener('click', replay);
+btnSource.addEventListener('click', () => setCode(!codeOn));
+btnExport.addEventListener('click', startExport);
+
+window.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!hintPanel.hidden) { if (e.key === 'Escape') hintPanel.hidden = true; return; }
+  if (!custom.hidden) { if (e.key === 'Escape') custom.hidden = true; return; }   // typing in the editor
+  if (e.target instanceof HTMLButtonElement && (e.code === 'Space' || e.key === 'Enter')) return;
+  const k = e.key.toLowerCase();
+  if (!gate.hidden) { if (e.code === 'Space' || e.key === 'Enter') { e.preventDefault(); startShow(); } return; }
+  if (e.code === 'Space') { e.preventDefault(); togglePause(); }
+  else if (k === 'r') replay();
+  else if (k === 'h') toggleUI();
+  else if (k === 'c') setCode(!codeOn);
+  else if (k === 'm') setSound(!sound.on);
+});
+
+/* =====================================================================
+   VIDEO EXPORT — MediaRecorder, 1920×1080 (1080×1920 on tall screens), 60 fps, from t = 0
+   ===================================================================== */
+const AV_MIMES = [
+  ['video/mp4;codecs=avc1.64002A,mp4a.40.2', 'mp4'],
+  ['video/webm;codecs=vp9,opus', 'webm'],
+  ['video/webm;codecs=vp8,opus', 'webm'],
+];
+const MIMES = [
+  ['video/mp4;codecs=avc1.64002A', 'mp4'],
+  ['video/webm;codecs=vp9', 'webm'],
+  ['video/webm;codecs=vp8', 'webm'],
+  ['video/webm', 'webm'],
+];
+
+function pickMime(withSound) {
+  if (!window.MediaRecorder) return null;
+  for (const [mime, ext] of withSound ? [...AV_MIMES, ...MIMES] : MIMES) {
+    if (MediaRecorder.isTypeSupported(mime)) return { mime, ext };
+  }
+  return null;
+}
+
+function updateExportUI(t) {
+  exportFill.style.width = (clamp01(t / CONFIG.duration) * 100).toFixed(1) + '%';
+  exportTime.textContent = '00:' + String(Math.floor(t)).padStart(2, '0') + ' / 00:' + String(CONFIG.duration).padStart(2, '0');
+}
+
+async function startExport() {
+  if (exporting) return;
+  if (!canvas.captureStream || !window.MediaRecorder) {
+    alert('当前浏览器不支持 canvas.captureStream / MediaRecorder，无法导出视频。');
+    return;
+  }
+  const audioTrack = sound.on && initAudio() && sound.tape ? sound.tape.stream.getAudioTracks()[0] : null;
+  const picked = pickMime(!!audioTrack);
+  if (!picked) {
+    alert('当前浏览器没有可用的录制编码格式。');
+    return;
+  }
+
+  closeGate();
+  custom.hidden = true;
+  exporting = true;
+  playing = false;
+  userShells.length = 0;
+  QUALITY.saved = QUALITY.level;
+  QUALITY.level = 0;                                         // the video is always full quality
+  setDrawRanges();
+  document.body.classList.add('is-exporting');
+  exportBar.classList.add('is-on');
+  btnExport.disabled = true;
+  updateExportUI(0);
+
+  if (codeOn) ensureCodePanel();
+  codeFade = codeOn ? 1 : 0;
+
+  const tall = VIEW.aspect < 1;
+  const outW = tall ? 1080 : 1920;
+  const outH = tall ? 1920 : 1080;
+  applyView(outW / outH);
+  sizeBuffers(outW, outH, 1);
+
+  clockT = 0;
+  render(0);
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+  const stream = canvas.captureStream(60);
+  if (audioTrack) {
+    stream.addTrack(audioTrack.clone());
+    await prepareMusic();                                    // the score starts with the first frame
+    stopMusic();
+  }
+  sound.cursor = 0;
+  const rec = new MediaRecorder(stream, { mimeType: picked.mime, videoBitsPerSecond: 22000000 });
+  const chunks = [];
+  let finished = false;
+
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    const blob = new Blob(chunks, { type: picked.mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'particle-christmas-tree' + (codeOn ? '-source' : '') + '.' + picked.ext;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    restoreAfterExport();
+  };
+
+  rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  rec.onstop = finish;
+  rec.onerror = () => { alert('录制出错，导出的视频可能不完整。'); finish(); };
+
+  exportRecorder = rec;
+  exportStart = 0;
+  rec.onstart = () => { exportStart = performance.now(); };
+  rec.start(200);
+}
+
+function endRecording() {
+  if (!exportRecorder) return;
+  const rec = exportRecorder;
+  exportRecorder = null;
+  try { rec.stop(); } catch (e) { restoreAfterExport(); }
+}
+
+function restoreAfterExport() {
+  stopMusic();
+  exporting = false;
+  document.body.classList.remove('is-exporting');
+  exportBar.classList.remove('is-on');
+  btnExport.disabled = false;
+
+  QUALITY.level = QUALITY.saved || 0;
+  setDrawRanges();
+  layout();
+
+  clockT = CONFIG.duration;
+  playing = true;
+}
+
+/* =====================================================================
+   LOOP + BOOT
+   ===================================================================== */
+/* if frames stay slow for a while, step the quality down (never back up, to avoid flicker) */
+function watchFrameRate(ms) {
+  if (!QUALITY.auto || !playing || clockT < 2 || document.hidden || ms > 250) return;
+  QUALITY.total += ms;
+  if (++QUALITY.frames < CONFIG.quality.sample) return;
+  const average = QUALITY.total / QUALITY.frames;
+  QUALITY.frames = QUALITY.total = 0;
+  if (average > CONFIG.quality.slowMs && QUALITY.level < 2) {
+    QUALITY.level++;
+    setDrawRanges();
+    layout();
+  }
+}
+
+/* fast screens would draw twice as often for no visible gain; a still picture (start
+   screen, pause) only needs the odd redraw unless the pointer is stirring the snow */
+const PACE = { full: 1000 / 60, rest: 1000 / 12, next: 0, touched: 0 };
+for (const type of ['pointermove', 'pointerdown', 'pointerup', 'keydown', 'click', 'resize']) {
+  window.addEventListener(type, () => { PACE.touched = performance.now(); }, true);
+}
+function frameDue(now) {
+  if (exporting) return true;
+  const resting = !playing && now - PACE.touched > 2500 && codeFade === (codeOn ? 1 : 0);
+  const gap = resting ? PACE.rest : PACE.full;
+  if (now < PACE.next - 3 && PACE.next - now <= gap) return false;
+  PACE.next = Math.min(Math.max(PACE.next + gap, now), now + gap);   // never drifts ahead or far behind
+  return true;
+}
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!frameDue(now)) return;
+  if (!exporting) watchFrameRate(now - lastNow);
+  const dt = Math.min(0.05, Math.max(0, (now - lastNow) / 1000));
+  lastNow = now;
+
+  if (exporting) {
+    if (!exportStart) { render(0); return; }
+    const t = Math.min(CONFIG.duration, (performance.now() - exportStart) / 1000);
+    clockT = t;
+    updateExportUI(t);
+    soundTick(t);
+    render(t);
+    if (t >= CONFIG.duration) endRecording();
+    return;
+  }
+
+  if (playing) {
+    clockT += dt;
+    soundTick(clockT);
+  } else {
+    stopMusic();
+  }
+
+  if (!endShown && clockT > CONFIG.duration) {
+    endShown = true;
+    const et = document.getElementById('endTitle');
+    if (et) {
+      et.classList.add('is-on');
+      setTimeout(() => { const e2 = document.getElementById('endTitle'); if (e2) e2.classList.remove('is-on'); }, 9000);
+    }
+  }
+
+  const target = codeOn ? 1 : 0;
+  codeFade += (target - codeFade) * Math.min(1, dt * 9);
+  if (codeOn && codeFade > 0.98) codeFade = 1;
+  if (!codeOn && codeFade < 0.02) codeFade = 0;
+
+  pointerDt = dt;
+  if (dt > 0) stepPointer(dt);
+  render(clockT);
+  pointerDt = 0;
+}
+
+let resolveReady;
+const ready = new Promise((r) => { resolveReady = r; });
+
+const params = new URLSearchParams(location.search);
+if (params.has('t')) {
+  const t = parseFloat(params.get('t'));
+  if (!Number.isNaN(t)) { clockT = Math.max(0, t); playing = false; }
+}
+
+async function boot() {
+  const forced = params.get('quality');
+  if (forced === 'high' || forced === 'low') { QUALITY.auto = false; QUALITY.level = forced === 'low' ? 2 : 0; }
+  setDrawRanges();
+  layout();
+  render(clockT);
+
+  try {
+    await Promise.race([
+      document.fonts.load('400 120px "Great Vibes"').then(() => document.fonts.ready),
+      new Promise((r) => setTimeout(r, 2600)),
+    ]);
+  } catch (e) { /* fallback font is part of the spec */ }
+
+  refreshGreeting();
+  if (!params.has('t') && !params.has('autoplay')) openGate();
+  render(clockT);
+
+  bootEl.classList.add('is-done');
+  resolveReady(true);
+  setTimeout(prepareMusic, 60);                              // after the first picture is up
+  requestAnimationFrame((now) => { lastNow = now; frame(now); });
+}
+
+window.__tree = {
+  config: CONFIG,
+  ready,
+  renderAt(t) { closeGate(); playing = false; clockT = t; render(t); },
+  start: startShow,
+  setCode,
+  get time() { return clockT; },
+};
+
+boot();
