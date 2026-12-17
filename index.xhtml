@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<meta name="theme-color" content="#02040a" />
+<title>Merry Christmas 小玉</title>
+<meta name="description" content="星星点亮圣诞树，雪花飘落，烟花升起。点开看看送给你的圣诞礼物。" />
+<meta property="og:type" content="website" />
+<meta property="og:title" content="Merry Christmas 小玉" />
+<meta property="og:description" content="一棵为你亮起的圣诞树：雪花、极光、烟花、流星和祝福，都藏在这页里。" />
+<meta name="twitter:card" content="summary_large_image" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2302040a'/%3E%3Cpath d='M32 10 16 34h9L12 52h40L39 34h9z' fill='%23bcd8ff'/%3E%3Ccircle cx='32' cy='10' r='5' fill='%23ffd36b'/%3E%3C/svg%3E" />
+<script id="baked-gift" type="application/json">{"to":"小玉","msg":"圣诞快乐","from":"李"}</script>
+<link rel="stylesheet" href="style_a.css" />
+</head>
+<body>
+<div id="stage"><canvas id="gl" aria-label="粒子圣诞树动画"></canvas></div>
+
+<div id="ui">
+  <div class="hint">
+    <span><em>SPACE</em> 暂停</span><span><em>R</em> 重播</span><span><em>H</em> 隐藏</span><span><em>C</em> 代码</span><span><em>M</em> 声音</span>
+  </div>
+  <div class="controls">
+    <button class="btn btn-hint" id="btnHint" type="button">提示</button>
+    <button class="btn" id="btnSource" type="button">代码</button>
+    <button class="btn" id="btnReplay" type="button">重播</button>
+    <button class="btn" id="btnPause" type="button">暂停</button>
+    <button class="btn is-on" id="btnSound" type="button" aria-pressed="true">声音</button>
+    <button class="btn" id="btnCustom" type="button" hidden="hidden">定制</button>
+    <button class="btn btn-primary" id="btnExport" type="button" title="导出 1080P 视频" hidden="hidden">导出</button>
+  </div>
+</div>
+
+<div id="gate" hidden="hidden">
+  <p id="gateTitle">有一棵圣诞树送给你</p>
+  <button class="btn btn-primary" id="btnStart" type="button">点击点亮</button>
+  <small>打开声音，效果更好</small>
+</div>
+
+<div id="custom" hidden="hidden">
+  <form class="panel" id="customForm" autocomplete="off">
+    <h2>定制祝福</h2>
+    <label>送给<input id="inTo" maxlength="12" placeholder="对方的名字" /></label>
+    <label>祝福语<input id="inMsg" maxlength="24" placeholder="Merry Christmas" /></label>
+    <label>署名<input id="inFrom" maxlength="12" placeholder="你的名字" /></label>
+    <p id="copyState" role="status"></p>
+    <div class="row">
+      <button class="btn btn-primary" type="submit">应用</button>
+      <button class="btn" id="btnSave" type="button">保存为文件</button>
+      <button class="btn" id="btnClose" type="button">关闭</button>
+    </div>
+  </form>
+</div>
+
+<div id="hintPanel" hidden="hidden">
+  <div class="panel hint-panel">
+    <h2>🎄 页面小彩蛋</h2>
+    <ul>
+      <li><b>✨ 树顶星星</b>：点一下树顶的星星，会弹出特别的祝福</li>
+      <li><b>🎁 树上挂饰</b>：点树上的小挂饰，随机弹出一句祝福语</li>
+      <li><b>❄️ 拨开雪花</b>：手指在飘雪里划一划，雪花会被拨开</li>
+      <li><b>🎆 指尖烟花</b>：按住屏幕随便划，手指划到哪烟花就放到哪</li>
+      <li><b>🌠 流星许愿</b>：夜空里会飞过流星，点中它就下一场烟花雨</li>
+    </ul>
+    <div class="row">
+      <button class="btn btn-primary" id="btnHintClose" type="button">知道了</button>
+    </div>
+  </div>
+</div>
+
+<div id="wish" role="status"></div>
+
+<div id="endTitle"><span class="en">Merry Christmas</span> · <span class="cn">小玉</span></div>
+
+<div id="exportBar">
+  <span class="dot"></span>
+  <span>REC</span>
+  <div class="track"><i id="exportFill"></i></div>
+  <span id="exportTime">00:00 / 00:20</span>
+</div>
+
+<div id="boot">
+  <div class="ring"></div>
+  <p id="bootMsg">正在生成粒子</p>
+</div>
+
+<script><![CDATA[
+  window.addEventListener('error', function (e) {
+    var m = document.getElementById('bootMsg');
+    if (m && !document.getElementById('boot').classList.contains('is-done')) {
+      m.textContent = '加载失败 · 请检查网络后刷新页面';
+    }
+    console.error(e.message || e);
+  }, true);
+]]></script>
+
+<script type="importmap">{"imports": {"three": "https://unpkg.com/three@0.169.0/build/three.module.js","three/addons/postprocessing/EffectComposer.js": "https://unpkg.com/three@0.169.0/examples/jsm/postprocessing/EffectComposer.js","three/addons/postprocessing/MaskPass.js": "https://unpkg.com/three@0.169.0/examples/jsm/postprocessing/MaskPass.js","three/addons/postprocessing/OutputPass.js": "https://unpkg.com/three@0.169.0/examples/jsm/postprocessing/OutputPass.js","three/addons/postprocessing/Pass.js": "https://unpkg.com/three@0.169.0/examples/jsm/postprocessing/Pass.js","three/addons/postprocessing/RenderPass.js": "https://unpkg.com/three@0.169.0/examples/jsm/postprocessing/RenderPass.js","three/addons/postprocessing/ShaderPass.js": "https://unpkg.com/three@0.169.0/examples/jsm/postprocessing/ShaderPass.js","three/addons/postprocessing/UnrealBloomPass.js": "https://unpkg.com/three@0.169.0/examples/jsm/postprocessing/UnrealBloomPass.js","three/addons/shaders/CopyShader.js": "https://unpkg.com/three@0.169.0/examples/jsm/shaders/CopyShader.js","three/addons/shaders/LuminosityHighPassShader.js": "https://unpkg.com/three@0.169.0/examples/jsm/shaders/LuminosityHighPassShader.js","three/addons/shaders/OutputShader.js": "https://unpkg.com/three@0.169.0/examples/jsm/shaders/OutputShader.js"}}</script>
+
+<script><![CDATA[
+(function(){
+var parts=["app_p01.txt", "app_p02.txt", "app_p03.txt", "app_p04.txt", "app_p05.txt", "app_p06.txt", "app_p07.txt"];
+Promise.all(parts.map(function(p){return fetch(p).then(function(r){if(!r.ok)throw new Error(p);return r.text()})}))
+.then(function(chunks){
+ var blob=new Blob([chunks.join('')],{type:'text/javascript'});
+ var url=URL.createObjectURL(blob);
+ var s=document.createElement('script');s.type='module';s.src=url;document.head.appendChild(s);
+})
+.catch(function(e){console.error('tree-load-fail',e)});
+})();
+]]></script>
+
+<script id="saver"><![CDATA[
+(function () {
+  var parts = [];
+  for (var node = document.firstChild; node; node = node.nextSibling) {
+    if (node.nodeType === 10) parts.push('<!DOCTYPE html>');
+    else if (node.nodeType === 8) parts.push('<!--' + node.data + '-->');
+    else if (node.nodeType === 1) parts.push(node.outerHTML);
+  }
+  var source = parts.join('\n');
+  function clean(value, max) {
+    return Array.from(String(value || '').replace(/[\u0000-\u001f\u007f]/g, '').trim()).slice(0, max).join('');
+  }
+  function field(id) { return document.getElementById(id); }
+  field('btnSave').addEventListener('click', function () {
+    var gift = { to: clean(field('inTo').value, 12), msg: clean(field('inMsg').value, 24), from: clean(field('inFrom').value, 12) };
+    var form = field('customForm');
+    if (form.requestSubmit) form.requestSubmit(); else form.dispatchEvent(new Event('submit', { cancelable: true }));
+    var json = JSON.stringify(gift).replace(/</g, '\\u003c');
+    var html = source.replace(/(<script id="baked-gift" type="application\/json">)[\s\S]*?(<\/script>)/, function (all, open, close) { return open + json + close; });
+    var name = ('圣诞树' + (gift.to ? '-' + gift.to : '')).replace(/[\\\/:*?"<>|]/g, '') + '.html';
+    var link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(function () { URL.revokeObjectURL(link.href); }, 8000);
+    field('copyState').textContent = '已保存为「' + name + '」，在浏览器的下载文件夹里。发给对方，双击就能打开';
+  });
+})();
+]]></script>
+
+</body>
+</html>
