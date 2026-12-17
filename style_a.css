@@ -210,7 +210,7 @@
   text-shadow: 0 0 18px rgba(255, 210, 130, .85), 0 0 46px rgba(255, 180, 90, .5);
 }
 #endTitle .cn {
-  font-family: "华文行楷", "STXingkai", "楷体", "KaiTi", cursive;
+  font-family: "PingFang SC", "Microsoft YaHei", "微软雅黑", sans-serif;
   white-space: nowrap;
   font-size: 1.1em;
   letter-spacing: .06em;
