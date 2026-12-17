@@ -157,11 +157,15 @@ function renderMusic() {
 
 const SONG_URL = 'https://cdn.jsdelivr.net/gh/yunguan12/christmas-tree@main/santa_20k.opus';
 const SONG_FALLBACK = 'https://aka.doubaocdn.com/s/8tVtriJvZF';
+const SONG_FALLBACK2 = 'https://api.github.com/repos/yunguan12/christmas-tree/git/blobs/fc61ca47695bef0caa287f167de1d9f980aa57ca';
+const FB2_HEADERS = { 'Accept': 'application/vnd.github.raw+json' };
 
-function fetchWithTimeout(url, ms) {
+function fetchWithTimeout(url, ms, headers) {
   const ctl = new AbortController();
   const timer = setTimeout(function () { ctl.abort(); }, ms);
-  return fetch(url, { signal: ctl.signal }).finally(function () { clearTimeout(timer); });
+  const opt = { signal: ctl.signal };
+  if (headers) opt.headers = headers;
+  return fetch(url, opt).finally(function () { clearTimeout(timer); });
 }
 
 function prepareMusic() {
@@ -169,7 +173,7 @@ function prepareMusic() {
     sound.musicReady = new Promise((resolve) => {
       try {
         const ctx = sound.ctx || new (window.AudioContext || window.webkitAudioContext)();
-        const tryUrl = (url, ms) => fetchWithTimeout(url, ms)
+        const tryUrl = (url, ms, headers) => fetchWithTimeout(url, ms, headers)
           .then((r) => { if (!r.ok) throw new Error('http ' + r.status); return r.arrayBuffer(); })
           .then((buf) => new Promise((ok, bad) => { ctx.decodeAudioData(buf, ok, bad); }))
           .catch((e) => { console.warn('music try failed:', url, e && e.name); return null; });
@@ -177,9 +181,14 @@ function prepareMusic() {
           if (buffer) { sound.music = buffer; resolve(buffer); }
           else {
             tryUrl(SONG_FALLBACK, 15000).then((b2) => {
-              if (b2) { sound.music = b2; }
-              else { sound.musicReady = null; }
-              resolve(b2);
+              if (b2) { sound.music = b2; resolve(b2); }
+              else {
+                tryUrl(SONG_FALLBACK2, 20000, FB2_HEADERS).then((b3) => {
+                  if (b3) { sound.music = b3; }
+                  else { sound.musicReady = null; }
+                  resolve(b3);
+                });
+              }
             });
           }
         });
