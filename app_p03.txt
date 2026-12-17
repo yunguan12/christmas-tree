@@ -1,0 +1,539 @@
+ r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+  if (!inside) { releasePointer(); return; }
+  pointer.x = (e.clientX - r.left) / r.height;
+  pointer.y = 1 - (e.clientY - r.top) / r.height;
+  pointer.active = true;
+}
+function releasePointer() { pointer.active = false; pointer.fresh = true; }
+
+window.addEventListener('pointermove', trackPointer);
+window.addEventListener('pointerdown', trackPointer);
+window.addEventListener('pointerup', (e) => { if (e.pointerType !== 'mouse') releasePointer(); });
+window.addEventListener('pointercancel', releasePointer);
+window.addEventListener('blur', releasePointer);
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopMusic(); });
+document.documentElement.addEventListener('pointerleave', releasePointer);
+
+function stepPointer(dt) {
+  if (pointer.fresh) { pointer.lastX = pointer.x; pointer.lastY = pointer.y; pointer.vx = pointer.vy = 0; }
+  if (pointer.active) pointer.fresh = false;
+  const rawX = (pointer.x - pointer.lastX) / Math.max(dt, 1e-3);
+  const rawY = (pointer.y - pointer.lastY) / Math.max(dt, 1e-3);
+  pointer.vx = clamp(lerp(pointer.vx, rawX, 0.35), -2.5, 2.5);
+  pointer.vy = clamp(lerp(pointer.vy, rawY, 0.35), -2.5, 2.5);
+  pointer.lastX = pointer.x;
+  pointer.lastY = pointer.y;
+}
+
+/* store holds [offsetX, offsetY, velocityX, velocityY] per flake, measured on screen;
+   returns the shifted position (a shared vector, read it straight away) */
+const nudged = new THREE.Vector3();
+const nudgeAxis = new THREE.Vector3();
+function nudge(store, i, x, y, z) {
+  if (pointerDt <= 0) return nudged.set(x, y, z);
+  const k = i * 4, M = CONFIG.mouse;
+  let ox = store[k], oy = store[k + 1], vx = store[k + 2], vy = store[k + 3];
+  let ax = -ox * M.spring, ay = -oy * M.spring;
+  nudgeVec.set(x, y, z).project(camera);
+  if (pointer.active && nudgeVec.z < 1) {
+    const dx = (nudgeVec.x * 0.5 + 0.5) * VIEW.aspect + ox - pointer.x;
+    const dy = nudgeVec.y * 0.5 + 0.5 + oy - pointer.y;
+    const d = Math.hypot(dx, dy);
+    if (d < M.radius) {
+      const fall = 1 - d / M.radius;
+      const inv = 1 / Math.max(d, 1e-4);
+      ax += dx * inv * M.push * fall + (pointer.vx - vx) * M.wind * fall;
+      ay += dy * inv * M.push * fall + (pointer.vy - vy) * M.wind * fall;
+    }
+  }
+  const damp = Math.exp(-M.damping * pointerDt);
+  vx = (vx + ax * pointerDt) * damp;
+  vy = (vy + ay * pointerDt) * damp;
+  ox += vx * pointerDt;
+  oy += vy * pointerDt;
+  store[k] = ox; store[k + 1] = oy; store[k + 2] = vx; store[k + 3] = vy;
+  const depth = -nudgeVec.set(x, y, z).applyMatrix4(camera.matrixWorldInverse).z;
+  const world = 2 * VIEW.tanHalf * Math.max(0.6, depth);
+  nudged.set(x, y, z).addScaledVector(nudgeAxis.setFromMatrixColumn(camera.matrixWorld, 0), ox * world);
+  return nudged.addScaledVector(nudgeAxis.setFromMatrixColumn(camera.matrixWorld, 1), oy * world);
+}
+
+/* ---------- snow ---------- */
+/* The snow fills real space, so the opening move shows its depth. Both layers are laid
+   out for the home view, plus a second copy turned to face the starting position; the
+   copy fades away as the camera comes round, leaving exactly the home snowfall. */
+const homeCamera = new THREE.PerspectiveCamera();     // the settled view, kept by applyView()
+
+function snowPlaces(t) {
+  const { high, yaw } = cameraMove(t);
+  const start = CONFIG.opening.orbit * DEG;
+  const share = start ? clamp01(yaw / start) : 0;     // 1 at the first frame, 0 once home
+  const widen = lerp(1, CONFIG.opening.snowSpread, high);
+  return [
+    { turn: 0, widen, high, opacity: lerp(1, 0.55, share) },
+    { turn: start, widen, high, opacity: share },
+  ];
+}
+
+/* turn a home-view position about the tree and spread it out */
+function placeSnow(x, z, place) {
+  const s = Math.sin(place.turn), c = Math.cos(place.turn);
+  return [(x * c + z * s) * place.widen, (z * c - x * s) * place.widen];
+}
+
+/* height at which the point above (x, z) leaves the top of the current frame */
+function skyline(x, z) {
+  const m = camera.matrixWorld.elements, eye = camera.position;
+  const dx = x - eye.x, dz = z - eye.z;
+  const k = VIEW.tanHalf * 1.1;
+  const up = dx * m[4] + dz * m[6];
+  const ahead = -(dx * m[8] + dz * m[10]);
+  return eye.y + (k * ahead - up) / Math.max(0.1, m[5] + k * m[9]);
+}
+
+/* seen from above, flakes must still enter from outside: raise where they start */
+function liftTop(x, z, top, high) {
+  if (high <= 0) return top;
+  return top + Math.max(0, skyline(x, z) - top) * smoothstep(0, 0.15, high);
+}
+
+const SNOW_COUNT = IS_MOBILE ? CONFIG.snow.mobileCount : CONFIG.snow.count;
+const snowX = new Float32Array(SNOW_COUNT);
+const snowZ = new Float32Array(SNOW_COUNT);
+const snowSeed = new Float32Array(SNOW_COUNT);
+
+const snowPush = new Float32Array(SNOW_COUNT * 8);        // one set per copy
+const snow = makeSoftPoints(SNOW_COUNT, 1);
+snow.renderOrder = 12;
+scene.add(snow);
+{
+  const rnd = mulberry32(CONFIG.seed + 131);
+  const p = snow.geometry.attributes.position.array;
+  const s = snow.geometry.attributes.aSize.array;
+  const a = snow.geometry.attributes.aAlpha.array;
+  const c = snow.geometry.attributes.aColor.array;
+  for (let i = 0; i < SNOW_COUNT; i++) {
+    snowX[i] = (rnd() * 2 - 1) * 2.9;
+    snowZ[i] = lerp(-1.7, 1.9, rnd());
+    snowSeed[i] = rnd();
+    const depth = (snowZ[i] + 1.7) / 3.6;
+    s[i] = lerp(2.0, 6.2, Math.pow(depth, 1.3));
+    a[i] = lerp(0.55, 0.12, depth);
+    const warm = 0.9 + rnd() * 0.1;
+    c[i * 3] = 0.80 * warm; c[i * 3 + 1] = 0.88 * warm; c[i * 3 + 2] = 1.0;
+    p[i * 3] = snowX[i];
+    p[i * 3 + 1] = lerp(3.2, -0.08, snowSeed[i]);
+    p[i * 3 + 2] = snowZ[i];
+  }
+}
+
+const snowTurned = makeSoftPoints(SNOW_COUNT, 0);
+snowTurned.renderOrder = 12;
+for (const name of ['aSize', 'aAlpha', 'aColor']) snowTurned.geometry.setAttribute(name, snow.geometry.attributes[name]);
+scene.add(snowTurned);
+
+function snowDrop(i, t) {
+  const fall = fract(snowSeed[i] + t * 0.03);
+  return {
+    x: snowX[i] * VIEW.snowX + Math.sin(i * 1.7 + t * 0.18) * 0.16,
+    y: lerp(VIEW.snowTop, -0.08, fall),
+    z: snowZ[i] + Math.cos(i * 2.3 + t * 0.12) * 0.10,
+  };
+}
+
+/* ---------- large snowflakes ---------- */
+const FLAKE = CONFIG.flakes;
+const FLAKE_COUNT = IS_MOBILE ? FLAKE.mobileCount : FLAKE.count;
+
+const flakeTexture = (() => {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 128;
+  const g = cv.getContext('2d');
+  g.translate(64, 64);
+  g.strokeStyle = '#fff';
+  g.lineCap = 'round';
+  g.shadowColor = 'rgba(255,255,255,0.9)';
+  g.shadowBlur = 6;
+  for (let i = 0; i < 6; i++) {
+    g.save();
+    g.rotate((i * Math.PI) / 3);
+    g.lineWidth = 6;
+    g.beginPath(); g.moveTo(0, 0); g.lineTo(0, -54); g.stroke();
+    g.lineWidth = 4.5;
+    for (const [y, len] of [[-22, 17], [-39, 12]]) {
+      g.beginPath();
+      g.moveTo(-len * 0.78, y - len * 0.62); g.lineTo(0, y); g.lineTo(len * 0.78, y - len * 0.62);
+      g.stroke();
+    }
+    g.restore();
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.anisotropy = 4;                                // stays crisp when a flake is seen at a slant
+  return tex;
+})();
+
+const flakeData = (() => {
+  const rnd = mulberry32(CONFIG.seed + 613);
+  const range = ([a, b], v) => lerp(a, b, v);
+  let orbiters = 0;
+  return Array.from({ length: FLAKE_COUNT }, (_, i) => {
+    const circles = Math.floor((i + 1) * FLAKE.orbitShare) > orbiters;
+    if (circles) orbiters++;
+    return {
+      circles,
+      /* low-discrepancy pairs: even coverage of the frame, no clumps or holes */
+      u: fract(0.5 + i * 0.7548776662 + (rnd() - 0.5) * 0.03) * 2 - 1,
+      /* how far above the frame it starts, in fall cycles; the circling ones start
+         lower so all of them have arrived before the orbit begins */
+      lag: fract(0.5 + i * 0.5698402910 + (rnd() - 0.5) * 0.03) * (circles ? 0.55 : 1),
+      z: lerp(-1.2, 1.35, rnd()),
+      fall: range(FLAKE.fall, rnd()),
+      gap: range(FLAKE.gap, rnd()),
+      orbit: range(FLAKE.orbitSpeed, rnd()),
+      sway: rnd() * TAU,
+      size: range(FLAKE.size, Math.pow(rnd(), 2.1)),  // many small, a few large
+      soft: i % 5 === 0 ? 1 : 0,                      // every fifth one is a soft puff
+      roll: rnd() * TAU,
+      rollSpeed: (rnd() < 0.5 ? -1 : 1) * (0.25 + rnd() * 0.75),
+    };
+  });
+})();
+
+const flakeGeometryAttr = new THREE.BufferGeometry();
+for (const [name, width] of [['position', 3], ['aSize', 1], ['aAlpha', 1], ['aRoll', 1], ['aSoft', 1]]) {
+  const attr = new THREE.BufferAttribute(new Float32Array(FLAKE_COUNT * width), width);
+  flakeGeometryAttr.setAttribute(name, attr.setUsage(THREE.DynamicDrawUsage));
+}
+flakeData.forEach((f, i) => {
+  flakeGeometryAttr.attributes.aSize.array[i] = f.size;
+  flakeGeometryAttr.attributes.aSoft.array[i] = f.soft;
+});
+/* every crystal is a flat plate with its own heading and lean, tumbling as it falls:
+   [heading, turning speed, lean, flutter phase] */
+{
+  const rnd = mulberry32(CONFIG.seed + 677);
+  const tumble = new Float32Array(FLAKE_COUNT * 4);
+  for (let i = 0; i < FLAKE_COUNT; i++) {
+    tumble.set([rnd() * TAU, (rnd() < 0.5 ? -1 : 1) * (0.35 + rnd() * 0.85), (rnd() * 2 - 1) * 0.9, rnd() * TAU], i * 4);
+  }
+  flakeGeometryAttr.setAttribute('aTumble', new THREE.BufferAttribute(tumble, 4));
+}
+
+const bigFlakes = new THREE.Points(flakeGeometryAttr, new THREE.ShaderMaterial({
+  uniforms: { uMap: { value: flakeTexture }, uTime: U.time, uPixelRatio: U.pixelRatio, uViewScale: U.viewScale, uCamDist: { value: CAM.distance } },
+  vertexShader: /* glsl */`
+    attribute float aSize, aAlpha, aRoll, aSoft;
+    attribute vec4  aTumble;
+    uniform float uTime, uPixelRatio, uViewScale, uCamDist;
+    varying float vAlpha, vRoll, vSoft, vFlat;
+    varying vec2  vLean;
+    void main(){
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      gl_Position = projectionMatrix * mv;
+      /* which way the plate faces, in the world, then as the camera sees it */
+      float heading = aTumble.x + uTime * aTumble.y;
+      float lean = aTumble.z + 0.6 * sin(uTime * (0.5 + abs(aTumble.y)) + aTumble.w);
+      vec3 normal = mat3(modelViewMatrix) * vec3(sin(heading) * cos(lean), sin(lean), cos(heading) * cos(lean));
+      vec3 sight = normalize(-mv.xyz);
+      float facing = abs(dot(normal, sight));
+      vec2 across = (normal - dot(normal, sight) * sight).xy;
+      vLean = length(across) > 0.0001 ? normalize(vec2(across.x, -across.y)) : vec2(1.0, 0.0);
+      float crystal = 1.0 - aSoft;                       // soft puffs stay round
+      float size = min(96.0 * uViewScale, aSize * (1.0 + 0.14 * crystal) * uViewScale * (uCamDist / max(0.6, -mv.z)));
+      /* never a bare line, and the tiny ones keep more body so they do not turn into dashes */
+      vFlat = mix(mix(0.55, 0.18, smoothstep(7.0, 26.0, size / uViewScale)), 1.0, facing);
+      gl_PointSize = size * uPixelRatio;
+      vAlpha = aAlpha * mix(1.0, 0.62 + 0.45 * facing, crystal);   // catches more light face on
+      vRoll = aRoll; vSoft = aSoft;
+    }
+  `,
+  fragmentShader: /* glsl */`
+    uniform sampler2D uMap;
+    varying float vAlpha, vRoll, vSoft, vFlat;
+    varying vec2  vLean;
+    void main(){
+      vec2 c = gl_PointCoord - 0.5;
+      /* undo the foreshortening along the lean, then the spin, to find the spot on the plate */
+      vec2 q = c + vLean * dot(c, vLean) * (1.0 / vFlat - 1.0);
+      float s = sin(vRoll), k = cos(vRoll);
+      vec2 r = mat2(k, -s, s, k) * q + 0.5;
+      float crystal = texture2D(uMap, r).a * step(length(q), 0.5);
+      float d = length(c) * 2.0;
+      float puff = exp(-d * d * 5.0) * 0.52;
+      float a = mix(crystal, puff, vSoft) * smoothstep(1.0, 0.8, d) * vAlpha;
+      if (a < 0.004) discard;
+      gl_FragColor = vec4(0.84, 0.91, 1.0, a);
+    }
+  `,
+  transparent: true,
+  blending: THREE.AdditiveBlending,
+  depthTest: false,
+  depthWrite: false,
+}));
+bigFlakes.frustumCulled = false;
+bigFlakes.renderOrder = 13;
+scene.add(bigFlakes);
+const flakesTurned = new THREE.Points(flakeGeometryAttr.clone(), bigFlakes.material);
+flakesTurned.frustumCulled = false;
+flakesTurned.renderOrder = 13;
+scene.add(flakesTurned);
+
+/* pure function of t. Every flake falls through the camera frame at its own depth;
+   the circling ones then ease their radius and angle into an orbit round the tree */
+function flakeState(f, t, place) {
+  /* negative phase = still above the frame, so every flake enters from outside */
+  const travelled = (t + FLAKE.rush * (1 - Math.exp(-Math.max(0, t) / FLAKE.rushDecay))) * f.fall - f.lag;
+  const phase = travelled < 0 ? travelled : fract(travelled);
+  const dist = CAM.distance - f.z;
+  const halfW = VIEW.tanHalf * VIEW.aspect * dist * 1.05;
+  const homeTop = CAM.height + Math.tan(VIEW.pitch + VIEW.half) * dist + 0.16;
+  const bottom = CAM.height + Math.tan(VIEW.pitch - VIEW.half) * dist - 0.16;
+  const fx = VIEW.aimX * (dist / CAM.distance) + f.u * halfW + Math.sin(f.sway + t * 0.9) * 0.10;
+  const fz = f.z + Math.cos(f.sway * 1.7 + t * 0.7) * 0.08;
+  const w = f.circles ? smoothstep(FLAKE.orbit[0], FLAKE.orbit[1], t) : 0;
+
+  const ringY = lerp(VIEW.ringTop, -0.04, phase);
+  const around = (1 - clamp01(ringY / TREE.H)) * TREE.R * 1.1 + f.gap * VIEW.spread;
+  const radius = lerp(Math.hypot(fx, fz), around, w);
+  const angle = Math.atan2(fz, fx) - (f.circles ? spinAngle(t) * f.orbit : 0);  // same direction as the tree
+  const z = Math.sin(angle) * radius;
+
+  const near = clamp01((f.z + 1.2) / 2.55);
+  const front = smoothstep(-0.7, 0.45, z);
+  const landing = 1 - smoothstep(0.93, 1.0, phase) * clamp01(w * 4);  // circling flakes settle on the ice
+  const [wx, wz] = placeSnow(Math.cos(angle) * radius, z, place);
+  const top = liftTop(wx, wz, homeTop, place.high);
+  return {
+    x: wx,
+    y: lerp(lerp(top, bottom, phase), ringY, w),
+    z: wz,
+    alpha: landing * lerp(lerp(0.42, 0.70, near), lerp(0.20, 0.80, front), w),
+    roll: f.roll + t * f.rollSpeed,
+  };
+}
+
+const flakePush = new Float32Array(FLAKE_COUNT * 8);      // one set per copy
+
+const zoneVec = new THREE.Vector3();
+function screenOf(x, y, z) {
+  zoneVec.set(x, y, z).project(camera);
+  return { u: zoneVec.x * 0.5 + 0.5, v: zoneVec.y * 0.5 + 0.5 };
+}
+
+/* areas the flakes should not cover, in frame fractions; weight 0..1 */
+function clearZones(t) {
+  const zones = [];
+  const planeH = 2 * VIEW.tanHalf;
+  const planeW = planeH * VIEW.aspect;
+  const rect = (mesh, weight, sx, sy) => {
+    if (weight < 0.02) return;
+    zones.push({ u: mesh.position.x / planeW + 0.5, v: mesh.position.y / planeH + 0.5,
+      hu: (mesh.scale.x / planeW / 2) * sx, hv: (mesh.scale.y / planeH / 2) * sy, weight });
+  };
+  const star = screenOf(0, TREE.H, 0);
+  zones.push({ u: star.u, v: star.v, hu: 0.045 / VIEW.aspect, hv: 0.045, weight: smoothstep(TL.grow - 0.2, TL.grow + 0.4, t) });
+  rect(greeting, greeting.material.opacity, 0.86, 0.62);
+  if (codeMesh) rect(codeMesh, codeMesh.material.opacity, 1, 1);
+  const year = finaleZone(t);
+  if (year) zones.push(year);
+  return zones;
+}
+
+function coverage(zones, u, v) {
+  let most = 0;
+  for (const z of zones) {
+    const du = Math.max(0, Math.abs(u - z.u) - z.hu) * VIEW.aspect;
+    const dv = Math.max(0, Math.abs(v - z.v) - z.hv);
+    most = Math.max(most, z.weight * (1 - smoothstep(0, 0.07, Math.hypot(du, dv))));
+  }
+  return most;
+}
+
+function updateFlakes(t) {
+  const zones = clearZones(t);
+  const places = snowPlaces(t);
+  [bigFlakes, flakesTurned].forEach((points, copy) => {
+    const place = places[copy];
+    points.visible = place.opacity > 0.003;
+    if (!points.visible) return;
+    const a = points.geometry.attributes;
+    for (let i = 0; i < FLAKE_COUNT; i++) {
+      const f = flakeState(flakeData[i], t, place);
+      const p = nudge(flakePush, copy * FLAKE_COUNT + i, f.x, f.y, f.z);
+      a.position.array[i * 3] = p.x;
+      a.position.array[i * 3 + 1] = p.y;
+      a.position.array[i * 3 + 2] = p.z;
+      const at = screenOf(p.x, p.y, p.z);
+      a.aAlpha.array[i] = f.alpha * place.opacity * (1 - FLAKE.avoid * coverage(zones, at.u, at.v));
+      a.aRoll.array[i] = f.roll;
+    }
+    a.position.needsUpdate = a.aAlpha.needsUpdate = a.aRoll.needsUpdate = true;
+  });
+}
+
+/* ---------- ground ripples ---------- */
+const RIPPLE_RINGS = CONFIG.ripples.rings;
+const RIPPLE_PER = CONFIG.ripples.perRing;
+const RIPPLE_COUNT = RIPPLE_RINGS * RIPPLE_PER;
+const ripple = makeSoftPoints(RIPPLE_COUNT, 1);
+ripple.renderOrder = 2;
+scene.add(ripple);
+{
+  const c = ripple.geometry.attributes.aColor.array;
+  const s = ripple.geometry.attributes.aSize.array;
+  for (let i = 0; i < RIPPLE_COUNT; i++) {
+    const ring = Math.floor(i / RIPPLE_PER);
+    const fade = 1 - ring / RIPPLE_RINGS;
+    c[i * 3] = 0.32; c[i * 3 + 1] = 0.62; c[i * 3 + 2] = 1.0;
+    s[i] = 3.0 + fade * 2.0;
+  }
+}
+
+function ripplePoint(ring, index, t) {
+  const phase = fract(t * 0.055 + ring / RIPPLE_RINGS);
+  const radius = 0.10 + phase * 1.62;
+  const a = (index / RIPPLE_PER) * TAU + ring * 0.21;
+  return {
+    x: Math.cos(a) * radius,
+    z: Math.sin(a) * radius * 0.88,
+    alpha: Math.pow(1 - phase, 2.2) * 0.85,
+  };
+}
+
+/* ---------- golden dust rings on the ice ---------- */
+const DUST = CONFIG.dust;
+const dustPoints = (() => {
+  const count = IS_MOBILE ? DUST.mobileCount : DUST.count;
+  const rnd = mulberry32(CONFIG.seed + 977);
+  const position = new Float32Array(count * 3);
+  const color = new Float32Array(count * 3);
+  const size = new Float32Array(count);
+  const bright = new Float32Array(count);
+  const seed = new Float32Array(count);
+  const tones = [new THREE.Color(CONFIG.colors.gold), new THREE.Color('#e8a04c'), new THREE.Color('#ffe9c4'), new THREE.Color('#f3c1cf')];
+  for (let i = 0; i < count; i++) {
+    let r = DUST.inner + (DUST.outer - DUST.inner) * Math.pow(rnd(), 1.25);
+    let angle = rnd() * TAU;
+    const ringed = rnd() < 0.68;
+    if (ringed) {
+      const ring = Math.round((r - DUST.inner) / DUST.ringGap);
+      r = DUST.inner + ring * DUST.ringGap + (rnd() - rnd()) * DUST.ringGap * 0.22;
+      /* uneven arcs along each ring, so the turning can be seen */
+      for (let k = 0; k < 3 && rnd() > 0.55 + 0.45 * Math.sin(angle * (2 + (ring % 3)) + ring * 2.4); k++) angle = rnd() * TAU;
+    }
+    position[i * 3] = Math.cos(angle) * r;
+    position[i * 3 + 1] = 0.004 + rnd() * rnd() * 0.05;
+    position[i * 3 + 2] = Math.sin(angle) * r;
+    const tone = tones[rnd() < 0.5 ? 0 : 1 + Math.floor(rnd() * 3)];
+    tone.toArray(color, i * 3);
+    const glint = rnd() > 0.975;
+    size[i] = glint ? 5.0 + rnd() * 3.4 : 2.0 + rnd() * 2.6;
+    const fade = Math.exp(-Math.pow(r / 4.2, 2.6)) * smoothstep(DUST.inner - 0.05, DUST.inner + 0.35, r);
+    bright[i] = fade * (glint ? 1.7 : 0.62 + rnd() * 0.68) * (ringed ? 1.0 : 0.7);
+    seed[i] = rnd() * TAU;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(position, 3));
+  geo.setAttribute('aColor', new THREE.BufferAttribute(color, 3));
+  geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+  geo.setAttribute('aBright', new THREE.BufferAttribute(bright, 1));
+  geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uTime: U.time, uPixelRatio: U.pixelRatio, uViewScale: U.viewScale, uOpacity: { value: 0 } },
+    vertexShader: /* glsl */`
+      attribute vec3  aColor;
+      attribute float aSize, aBright, aSeed;
+      uniform float uTime, uPixelRatio, uViewScale, uOpacity;
+      varying vec3  vColor;
+      varying float vAlpha;
+      void main(){
+        vec4 world = modelMatrix * vec4(position, 1.0);
+        vec4 mv = viewMatrix * world;
+        gl_Position = projectionMatrix * mv;
+        float d = max(0.05, -mv.z);
+        float wanted = aSize * uViewScale * (4.6 / d);
+        gl_PointSize = clamp(wanted, 1.3, 11.0 * uViewScale + 1.3) * uPixelRatio;
+        float twinkle = 0.62 + 0.38 * pow(0.5 + 0.5 * sin(aSeed * 7.0 + uTime * 1.7), 4.0);
+        /* seen almost edge-on the rings pile up, so they dim toward a low viewpoint */
+        float steep = abs(normalize(world.xyz - cameraPosition).y);
+        float graze = mix(0.30, 1.0, smoothstep(0.08, 0.36, steep));
+        float close = smoothstep(0.7, 2.2, d);
+        vAlpha = aBright * twinkle * graze * close * uOpacity * min(1.0, wanted / 1.3);
+        vColor = aColor;
+      }
+    `,
+    fragmentShader: SOFT_POINTS_FRAGMENT,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const points = new THREE.Points(geo, mat);
+  points.frustumCulled = false;
+  points.renderOrder = 2;
+  return points;
+})();
+scene.add(dustPoints);
+
+/* ---------- spark burst at the crown ---------- */
+const SPARK_COUNT = CONFIG.sparks;
+const sparkAngle = new Float32Array(SPARK_COUNT);
+const sparkSpeed = new Float32Array(SPARK_COUNT);
+const sparks = makeSoftPoints(SPARK_COUNT, 1);
+sparks.renderOrder = 11;
+scene.add(sparks);
+{
+  const rnd = mulberry32(CONFIG.seed + 401);
+  const c = sparks.geometry.attributes.aColor.array;
+  const s = sparks.geometry.attributes.aSize.array;
+  for (let i = 0; i < SPARK_COUNT; i++) {
+    sparkAngle[i] = (i / SPARK_COUNT) * TAU + (rnd() - 0.5) * 0.10;
+    sparkSpeed[i] = 0.38 + rnd() * 0.20;
+    c[i * 3] = 1.0; c[i * 3 + 1] = 0.90; c[i * 3 + 2] = 0.72;
+    s[i] = 3.4 + rnd() * 2.4;
+  }
+}
+
+function sparkPoint(i, age) {
+  const reach = 1 - Math.exp(-1.6 * age);
+  return {
+    x: Math.cos(sparkAngle[i]) * sparkSpeed[i] * reach,
+    y: Math.sin(sparkAngle[i]) * sparkSpeed[i] * reach - 0.14 * age * age,
+  };
+}
+
+/* ---------- comet trail during the flight ---------- */
+const TRAIL_COUNT = 460;
+const trail = makeSoftPoints(TRAIL_COUNT, 1);
+trail.renderOrder = 10;
+scene.add(trail);
+{
+  const c = trail.geometry.attributes.aColor.array;
+  const s = trail.geometry.attributes.aSize.array;
+  for (let i = 0; i < TRAIL_COUNT; i++) {
+    const f = 1 - i / TRAIL_COUNT;
+    c[i * 3] = 0.80; c[i * 3 + 1] = 0.90; c[i * 3 + 2] = 1.0;
+    s[i] = 1.6 + f * 5.0;
+  }
+}
+
+/* =====================================================================
+   FIREWORKS — screen-space particles behind the scene. The scheduled show is a pure
+   function of t; shells launched by tapping exist only in the live loop.
+   ===================================================================== */
+const FW = CONFIG.fireworks;
+const FIN = CONFIG.finale;
+const FW_SPARKS = IS_MOBILE ? FW.mobileSparks : FW.sparks;
+const FW_TRAIL = IS_MOBILE ? FW.mobileTrail : FW.trail;
+const FW_ROCKET = 14;                                     // samples in a rising trail
+const FW_PER_SHELL = FW_SPARKS * FW_TRAIL + FW_ROCKET + 1;
+const FW_SLOTS = Math.ceil((FW.rise + FW.life) / (FW.interval * 0.7)) + 1;
+const USER_SLOTS = 12;
+const FIRE_WARM = new THREE.Color('#ffd9a0');
+const FIRE_FLASH = new THREE.Color('#fff4e0');
+
+const shells = (() => {
+  const rnd = mulberry32(CONFIG.seed + 900);
+  return Array.from({ length: 32 }, (_, k) => {
+    const pick = Math.floor(rnd() * FW.colors.length);
+    const kind = ['peony', 'peony', 'chrysanthemum', 'willow'][Math.floor(rnd()
