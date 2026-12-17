@@ -1,0 +1,550 @@
+, x, lerp(quiet, loud, Math.pow((x - start) / (end - start), 2)));
+    }
+  };
+  return kit;
+}
+
+/* notes are [midi, beat, beats]; chords are [from, to, notes, bass] */
+const D_MAJOR = [[62, 66, 69, 74], 38];
+const A_MAJOR = [[61, 64, 69, 73], 45];
+const G_MAJOR = [[59, 62, 67, 71], 43];
+const C_MAJOR = [[60, 64, 67, 72], 36];
+const F_MAJOR = [[57, 60, 65, 69], 41];
+const OPENING_TUNE = [[77, 0, 0.5], [77, 0.5, 0.5], [77, 1, 0.5], [77, 1.5, 0.5], [77, 2, 0.5], [77, 2.5, 0.5], [77, 3, 0.5], [77, 3.5, 0.5],
+  [76, 4, 0.5], [76, 4.5, 0.5], [76, 5, 0.5], [74, 5.5, 0.5], [74, 6, 0.5], [76, 6.5, 0.5], [74, 7, 1], [79, 8, 1],
+  [79, 9, 0.5], [79, 9.5, 0.5], [79, 10, 0.5], [79, 10.5, 0.5], [79, 11, 0.5], [79, 11.5, 0.5]];
+const OPENING_CHORDS = [[0, 4, F_MAJOR], [4, 8, C_MAJOR], [8, 12, G_MAJOR]];
+const REFRAIN_TUNE = [[76, 0, 0.5], [76, 0.5, 0.5], [76, 1, 1], [76, 2, 0.5], [76, 2.5, 0.5], [76, 3, 1],
+  [76, 4, 0.5], [79, 4.5, 0.5], [72, 5, 0.5], [74, 5.5, 0.5], [76, 6, 2],
+  [77, 8, 0.5], [77, 8.5, 0.5], [77, 9, 0.5], [77, 9.5, 0.5], [77, 10, 0.5], [76, 10.5, 0.5], [76, 11, 0.5], [76, 11.5, 0.5],
+  [76, 12, 0.5], [76, 12.5, 0.5], [76, 13, 0.5], [74, 13.5, 0.5], [74, 14, 0.5], [76, 14.5, 0.5], [74, 15, 1], [79, 16, 2]];
+const REFRAIN_CHORDS = [[0, 4, C_MAJOR], [4, 8, C_MAJOR], [8, 12, F_MAJOR], [12, 15, C_MAJOR], [15, 18, G_MAJOR]];
+
+function scoreMusic(ctx, sliceStart, sliceEnd) {
+  const o = orchestra(ctx, sliceStart, sliceEnd);
+
+  /* tune in brass over two octaves, strings above */
+  const tune = (notes, from, beat, power) => {
+    for (const [m, at, beats] of notes) {
+      const when = from + at * beat, length = beats * beat * 0.92, p = power(at);
+      o.brass(m, when, length, 0.30 * p, { pan: -0.15 });
+      o.brass(m - 12, when, length, 0.21 * p, { pan: 0.2 });
+      o.strings(m + 12, when, length, 0.16 * p, { attack: 0.04, release: 0.3, bright: 5600, pan: 0.35 });
+    }
+  };
+  const chords = (list, from, beat, power) => {
+    for (const [a, b, [notes, bass]] of list) {
+      const when = from + a * beat, length = (b - a) * beat * 0.96, p = power(a);
+      notes.forEach((m, i) => {
+        o.strings(m - 12, when, length, 0.075 * p, { attack: 0.08, pan: (i - 1.5) * 0.3 });
+        if (i) o.choir(m, when, length, 0.17 * p, { attack: 0.14, pan: (i - 2) * 0.4 });
+      });
+      o.brass(bass, when, length, 0.13 * p, { attack: 0.08 });
+      o.strings(bass, when, length, 0.10 * p, { attack: 0.06, bright: 700 });
+      o.timpani(bass, when, 0.17 * p);
+    }
+  };
+
+  /* 1 — one star: a low pedal and a distant bell */
+  const bar = (TL.grow - TL.intro) / 5, q = bar / 3;
+  o.strings(36, 0, TL.intro + bar * 2, 0.17, { attack: 0.9, release: 1.2, bright: 420 });
+  o.strings(43, 0, TL.intro + bar * 2, 0.09, { attack: 1.1, release: 1.2, bright: 560 });
+  o.strings(72, 0.15, TL.intro + bar, 0.030, { attack: 0.8, pan: -0.5 });
+  o.strings(79, 0.4, TL.intro + bar, 0.022, { attack: 0.9, pan: 0.5 });
+  o.bell(72, 0.05, 0.16, 3.2);
+  o.bell(84, 0.78, 0.07, 2.4, 0.4);
+
+  /* 2 — the climb: five bars of the bell figure, gathering weight */
+  const figure = [[76, 0], [79, 0.5], [72, 1], [74, 1.5], [76, 2]];
+  const climb = [[[48, 55, 60, 64], 36], [[48, 55, 60, 64], 36], [[41, 53, 57, 60], 41], [[43, 55, 59, 64], 43], [[48, 55, 60, 64], 36]];
+  climb.forEach(([notes, bass], b) => {
+    const from = TL.intro + b * bar;
+    for (const [m, beat] of figure) {
+      const when = from + beat * q;
+      o.pluck(m, when, 0.085 + b * 0.022, -0.2);
+      if (b >= 1) o.pluck(m + 12, when, 0.02 + b * 0.012, 0.4);
+      if (b >= 2) o.strings(m - 12, when, q * 0.7, 0.05 + b * 0.016, { attack: 0.03, release: 0.12, bright: 2200, pan: 0.25 });
+    }
+    if (b >= 1) notes.forEach((m, i) => o.strings(m, from, bar, 0.026 + b * 0.012, { attack: bar * 0.5, release: 0.35, pan: (i - 1.5) * 0.35 }));
+    if (b >= 2) notes.slice(1).forEach((m, i) => o.choir(m + 12, from, bar, 0.028 + (b - 2) * 0.022, { attack: bar * 0.6, release: 0.4, pan: (i - 1) * 0.45 }));
+    if (b >= 1) o.strings(bass - 12 < 33 ? bass : bass - 12, from, bar, 0.05 + b * 0.016, { attack: 0.15, release: 0.3, bright: 600 });
+    if (b === 2 || b === 3) { o.timpani(bass, from, 0.13 + b * 0.04); o.timpani(bass, from + 2 * q, 0.09 + b * 0.03); }
+  });
+  const lastBar = TL.intro + 4 * bar;
+  o.brass(57, lastBar - bar, bar * 2 - 0.06, 0.09, { attack: bar * 1.8, release: 0.1, pan: -0.3 });
+  o.brass(64, lastBar, bar - 0.06, 0.11, { attack: bar * 0.85, release: 0.1, pan: 0.3 });
+  o.roll(43, lastBar, TL.grow, 0.04, 0.26);
+  o.swell(TL.grow - 1.7, TL.grow, 0.17);
+  [60, 62, 64, 65, 67, 69, 71, 72, 74, 76, 77, 79, 81, 83, 84].forEach((m, i, run) => {
+    o.strings(m, TL.grow - bar + (i / run.length) * (bar - 0.03), bar / run.length, 0.035 + i * 0.004, { attack: 0.02, release: 0.12, bright: 4200 });
+  });
+
+  /* 3 — the tree lights: the whole orchestra */
+  const beat = (SCORE.arrive - SCORE.hit) / 12;
+  o.impact(SCORE.hit, 0.40);
+  o.crash(SCORE.hit, 0.22);
+  o.bell(84, SCORE.hit, 0.12, 3);
+  o.bell(91, SCORE.hit + 0.09, 0.08, 2.6, 0.4);
+  tune(OPENING_TUNE, SCORE.hit, beat, () => 1);
+  chords(OPENING_CHORDS, SCORE.hit, beat, () => 1);
+  o.swell(SCORE.arrive - 1.6, SCORE.arrive, 0.15);
+  o.roll(43, SCORE.arrive - 1.0, SCORE.arrive, 0.03, 0.2);
+
+  /* 4 — two identical rounds, so the second can repeat for as long as the page stays open */
+  const pace = SCORE.every / 18;
+  for (let round = 0; round < 2; round++) {
+    const from = SCORE.arrive + round * SCORE.every;
+    const power = (at) => (at < 3 ? 1.08 : at < 11 ? 0.68 : 0.68 + 0.32 * (at - 11) / 7);
+    o.impact(from, 0.40);
+    o.crash(from, 0.22);
+    o.bell(84, from, 0.12, 3);
+    o.bell(88, from + 0.1, 0.08, 2.6, -0.4);
+    tune(REFRAIN_TUNE, from, pace, power);
+    chords(REFRAIN_CHORDS, from, pace, power);
+    o.swell(from + SCORE.every - 1.6, from + SCORE.every, 0.15);
+    o.roll(43, from + SCORE.every - 1.2, from + SCORE.every, 0.03, 0.2);
+  }
+}
+
+/* Render the score off line; resolves to null where Web Audio cannot. A single long graph
+   with thousands of notes is very slow, so short slices are rendered side by side and
+   added together (each runs on into the next for its notes and the hall to die away). */
+const SLICE = 4.4, SLICE_TAIL = 6.8;
+function renderMusic() {
+  const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (!Offline) return Promise.resolve(null);
+  const rate = IS_MOBILE ? 32000 : 44100;
+  const total = Math.ceil(SCORE.loopEnd * rate);
+  const slice = (from) => new Promise((resolve, reject) => {
+    const length = Math.min(total - Math.round(from * rate), Math.ceil((SLICE + SLICE_TAIL) * rate));
+    const ctx = new Offline(2, length, rate);
+    scoreMusic(ctx, from, from + SLICE);
+    ctx.oncomplete = (e) => resolve({ at: Math.round(from * rate), part: e.renderedBuffer });
+    const running = ctx.startRendering();
+    if (running && running.catch) running.catch(reject);
+  });
+  const slices = [];
+  for (let i = 0; i * SLICE < SCORE.loopEnd; i++) slices.push(i * SLICE);
+  return Promise.resolve().then(() => Promise.all(slices.map(slice))).then((parts) => {
+    const buffer = new Offline(2, 1, rate).createBuffer(2, total, rate);
+    let peak = 0;
+    for (let ch = 0; ch < 2; ch++) {
+      const out = buffer.getChannelData(ch);
+      for (const { at, part } of parts) {
+        const d = part.getChannelData(ch);
+        for (let i = 0; i < d.length && at + i < total; i++) out[at + i] += d[i];
+      }
+      for (let i = 0; i < total; i++) peak = Math.max(peak, Math.abs(out[i]));
+    }
+    /* raise the level and round off the few highest peaks */
+    const lift = peak > 0 ? 1.3 / peak : 1;
+    for (let ch = 0; ch < 2; ch++) {
+      const out = buffer.getChannelData(ch);
+      for (let i = 0; i < total; i++) {
+        const v = out[i] * lift, a = Math.abs(v);
+        out[i] = a < 0.7 ? v : Math.sign(v) * (0.7 + 0.27 * Math.tanh((a - 0.7) / 0.27));
+      }
+    }
+    /* ease the end of the repeating round into what precedes its start, so the loop has no seam */
+    const blend = Math.round(0.03 * rate), back = Math.round(SCORE.every * rate), end = Math.round(SCORE.loopEnd * rate);
+    for (let ch = 0; ch < 2; ch++) {
+      const out = buffer.getChannelData(ch);
+      for (let i = end - blend; i < end; i++) out[i] = lerp(out[i], out[i - back], (i - end + blend + 1) / blend);
+    }
+    return buffer;
+  }).catch((e) => { console.warn('music unavailable:', e); return null; });
+}
+
+const SONG_URL = 'https://aka.doubaocdn.com/s/8tVtriJvZF';
+
+function prepareMusic() {
+  if (!sound.musicReady) {
+    sound.musicReady = new Promise((resolve) => {
+      try {
+        const ctx = sound.ctx || new (window.AudioContext || window.webkitAudioContext)();
+        fetch(SONG_URL)
+          .then((r) => { if (!r.ok) throw new Error('http ' + r.status); return r.arrayBuffer(); })
+          .then((buf) => ctx.decodeAudioData(buf, (buffer) => { sound.music = buffer; resolve(buffer); }, (e) => { console.warn('music unavailable:', e); resolve(null); }))
+          .catch((e) => { console.warn('music unavailable:', e); resolve(null); });
+      } catch (e) { console.warn('music unavailable:', e); resolve(null); }
+    });
+  }
+  return sound.musicReady;
+}
+
+function stopMusic() {
+  const voice = sound.voice;
+  if (!voice) return;
+  sound.voice = null;
+  const now = sound.ctx.currentTime;
+  voice.level.gain.cancelScheduledValues(now);
+  voice.level.gain.setValueAtTime(voice.level.gain.value, now);
+  voice.level.gain.linearRampToValueAtTime(0, now + 0.08);
+  voice.source.stop(now + 0.1);
+}
+
+/* keep the score where the timeline is: start it, or restart it after a pause, replay or stall */
+function followMusic(t) {
+  if (!sound.music || sound.ctx.state !== 'running') return;
+  const now = sound.ctx.currentTime;
+  if (sound.voice && Math.abs(now - sound.voice.origin - t) < 0.3) return;
+  stopMusic();
+  const source = sound.ctx.createBufferSource();
+  source.buffer = sound.music;
+  source.loop = true;
+  source.loopStart = 0;
+  source.loopEnd = sound.music.duration;
+  const level = sound.ctx.createGain();
+  level.gain.setValueAtTime(0, now);
+  level.gain.linearRampToValueAtTime(1, now + 3.2);   // 3.2秒渐强，打开不吓人，7秒树显形时正好全量
+  source.connect(level);
+  level.connect(sound.master);
+  const pos = ((t + SONG_CUE - TL.grow) % sound.music.duration + sound.music.duration) % sound.music.duration;
+  source.start(now, pos);
+  sound.voice = { source, level, origin: now - t, fading: false };
+}
+
+function initAudio() {
+  const Context = window.AudioContext || window.webkitAudioContext;
+  if (!Context) return false;
+  if (!sound.ctx) {
+    const ctx = new Context();
+    sound.ctx = ctx;
+    sound.master = ctx.createGain();
+    sound.master.gain.value = sound.on ? VOLUME : 0;
+    const limiter = ctx.createDynamicsCompressor();       // catches peaks, leaves the dynamics alone
+    limiter.threshold.value = -6; limiter.knee.value = 6; limiter.ratio.value = 8;
+    limiter.attack.value = 0.003; limiter.release.value = 0.25;
+    sound.master.connect(limiter);
+    limiter.connect(ctx.destination);
+    if (ctx.createMediaStreamDestination) {
+      sound.tape = ctx.createMediaStreamDestination();       // feeds the exported video
+      limiter.connect(sound.tape);
+    }
+    const rnd = mulberry32(CONFIG.seed + 1200);
+    sound.noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const data = sound.noise.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = rnd() * 2 - 1;
+  }
+  if (sound.ctx.state === 'suspended') sound.ctx.resume();
+  return true;
+}
+
+function envelope(when, peak, attack, length) {
+  const g = sound.ctx.createGain();
+  g.gain.setValueAtTime(0.0001, when);
+  g.gain.linearRampToValueAtTime(peak, when + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, when + length);
+  g.connect(sound.master);
+  return g;
+}
+
+function bell(when, midi, gain) {
+  const base = 440 * Math.pow(2, (midi - 69) / 12);
+  for (const [ratio, level, length] of [[1, 1, 1.5], [2.0, 0.2, 0.8], [3.01, 0.14, 0.4]]) {
+    const osc = sound.ctx.createOscillator();
+    osc.frequency.value = base * ratio;
+    osc.connect(envelope(when, gain * level, 0.008, length));
+    osc.start(when);
+    osc.stop(when + length + 0.05);
+  }
+}
+
+function hiss(when, length, gain, type, from, to, attack = 0.01) {
+  const source = sound.ctx.createBufferSource();
+  source.buffer = sound.noise;
+  const filter = sound.ctx.createBiquadFilter();
+  filter.type = type;
+  filter.frequency.setValueAtTime(from, when);
+  filter.frequency.exponentialRampToValueAtTime(to, when + length);
+  source.connect(filter);
+  filter.connect(envelope(when, gain, attack, length));
+  source.start(when);
+  source.stop(when + length + 0.05);
+}
+
+function boom(when, gain) {
+  hiss(when, 0.9, 0.34 * gain, 'lowpass', 900, 90);
+  hiss(when + 0.18, 0.7, 0.05 * gain, 'highpass', 3500, 6500, 0.08);
+}
+
+/* queue every sound that falls inside the next fraction of a second of the timeline */
+function soundTick(t) {
+  if (!sound.ctx || !sound.on) return;
+  followMusic(t);
+  if (exporting && sound.voice && !sound.voice.fading && t > CONFIG.duration - 0.9) {   // let the video end gently
+    sound.voice.fading = true;
+    sound.voice.level.gain.setTargetAtTime(0, sound.ctx.currentTime, 0.28);
+  }
+  if (t < sound.cursor - 0.6 || t > sound.cursor + 0.8) sound.cursor = t;    // replay or jump
+  const from = sound.cursor, to = t + 0.22;
+  if (to <= from) return;
+  sound.cursor = to;
+  const now = sound.ctx.currentTime;
+  const within = (at, play) => { if (at >= from && at < to) play(now + Math.max(0, at - t)); };
+
+  within(TL.grow, (w) => {
+    [84, 88, 91, 96].forEach((m, i) => bell(w + i * 0.07, m, 0.1));
+    hiss(w, 1.1, 0.04, 'highpass', 5000, 9000, 0.05);
+  });
+  const first = Math.max(0, Math.floor((from - FW.start - 6) / FW.interval));
+  for (let k = first; k < first + 14; k++) {
+    const at = launchTime(k);
+    if (isQuiet(at)) continue;
+    within(at, (w) => hiss(w, FW.rise, 0.025, 'bandpass', 500, 2200, 0.3));
+    within(at + FW.rise, (w) => boom(w, 0.38));
+  }
+  for (let n = Math.max(0, Math.floor((from - FIN.start - 4) / FIN.every)); n <= Math.floor((to - FIN.start) / FIN.every); n++) {
+    const at = FIN.start + n * FIN.every;
+    within(at, (w) => hiss(w, FIN.rise, 0.06, 'bandpass', 400, 2400, 0.3));
+    within(at + FIN.rise, (w) => boom(w, 0.6));            // the score brings its own bells here
+  }
+}
+
+/* =====================================================================
+   CONTROLS
+   ===================================================================== */
+let clockT = 0;
+let playing = true;
+let endShown = false;                   // 结尾字幕只出现一次
+let lastNow = performance.now();
+let exporting = false;
+let exportStart = 0;
+let exportRecorder = null;
+
+const btnPause = document.getElementById('btnPause');
+const btnReplay = document.getElementById('btnReplay');
+const btnSource = document.getElementById('btnSource');
+const btnExport = document.getElementById('btnExport');
+const ui = document.getElementById('ui');
+const bootEl = document.getElementById('boot');
+const exportBar = document.getElementById('exportBar');
+const exportFill = document.getElementById('exportFill');
+const exportTime = document.getElementById('exportTime');
+
+const btnSound = document.getElementById('btnSound');
+const btnCustom = document.getElementById('btnCustom');
+const gate = document.getElementById('gate');
+const custom = document.getElementById('custom');
+const wishBox = document.getElementById('wish');
+const hintPanel = document.getElementById('hintPanel');
+const field = (id) => document.getElementById(id);
+
+function togglePause() {
+  if (exporting || !gate.hidden) return;
+  playing = !playing;
+  if (!playing) stopMusic();
+  btnPause.textContent = playing ? '暂停' : '继续';
+  btnPause.classList.toggle('is-on', !playing);
+}
+
+function replay() {
+  if (exporting) return;
+  if (!gate.hidden) { startShow(); return; }
+  clockT = 0;
+  playing = true;
+  userShells.length = 0;
+  endShown = false;
+  const et = document.getElementById('endTitle');
+  if (et) et.classList.remove('is-on');
+  btnPause.textContent = '暂停';
+  btnPause.classList.remove('is-on');
+}
+
+function toggleUI() {
+  ui.classList.toggle('is-hidden');
+}
+
+function setSound(on) {
+  sound.on = on;
+  if (on) initAudio();
+  if (sound.master) sound.master.gain.value = on ? VOLUME : 0;
+  sound.cursor = clockT;
+  if (!on) stopMusic();
+  btnSound.textContent = on ? '声音' : '静音';
+  btnSound.classList.toggle('is-on', on);
+  btnSound.setAttribute('aria-pressed', String(on));
+}
+
+/* ---------- start screen ---------- */
+function openGate() {
+  stopMusic();
+  gate.hidden = false;
+  ui.classList.add('is-hidden');
+  field('gateTitle').textContent = GIFT.to ? `${GIFT.to}，有一棵圣诞树送给你` : '有一棵圣诞树送给你';
+  playing = false;
+  clockT = 0;
+}
+
+function closeGate() {
+  if (gate.hidden) return;
+  gate.hidden = true;
+  ui.classList.add('is-hidden');            // 点亮后按钮默认隐藏，点一下屏幕才出现
+}
+
+function startShow() {
+  closeGate();
+  if (sound.on) initAudio();                                 // browsers only allow sound after a tap
+  clockT = 0;
+  sound.cursor = 0;
+  playing = true;
+  endShown = false;
+  const et = document.getElementById('endTitle');
+  if (et) et.classList.remove('is-on');
+}
+
+/* ---------- greeting editor ---------- */
+function refreshGreeting() {
+  const fresh = makeGreetingTexture();
+  if (greeting.material.map) greeting.material.map.dispose();
+  greeting.material.map = fresh;
+  greeting.material.needsUpdate = true;
+  document.title = GIFT.to ? `送给${GIFT.to}的圣诞树` : '送你一棵圣诞树';
+}
+
+function giftHash() {
+  const p = new URLSearchParams();
+  for (const key of ['to', 'msg', 'from']) if (GIFT[key]) p.set(key, GIFT[key]);
+  const text = p.toString();
+  return text ? '#' + text : '';
+}
+
+function shareLink() {
+  const base = location.protocol === 'file:' ? CONFIG.shareBase : location.origin + location.pathname;
+  return base + giftHash();
+}
+
+function openEditor() {
+  if (exporting) return;
+  field('inTo').value = GIFT.to;
+  field('inMsg').value = GIFT.msg;
+  field('inFrom').value = GIFT.from;
+  field('copyState').textContent = '';
+  custom.hidden = false;
+}
+
+async function applyEditor(event) {
+  event.preventDefault();
+  GIFT.to = cleanText(field('inTo').value, 12);
+  GIFT.msg = cleanText(field('inMsg').value, 24);
+  GIFT.from = cleanText(field('inFrom').value, 12);
+  history.replaceState(null, '', location.pathname + giftHash());
+  refreshGreeting();
+  field('copyState').textContent = '已应用。想留给对方，请点“保存为文件”';
+}
+
+window.addEventListener('hashchange', () => { Object.assign(GIFT, readGift()); refreshGreeting(); });
+
+/* ---------- taps on the picture: ornament wish, firework, or hide the buttons ---------- */
+const wishVec = new THREE.Vector3();
+function ornamentAt(u, v, reach) {
+  let best = null, bestDistance = reach;
+  for (let i = 0; i < ornaments.length; i++) {
+    const o = ornaments[i];
+    if (!o.group.visible || Math.sin(o.angle - treeGroup.rotation.y) < 0) continue;   // back of the tree
+    o.group.getWorldPosition(wishVec).project(camera);
+    const d = Math.hypot((wishVec.x * 0.5 + 0.5 - u) * VIEW.aspect, wishVec.y * 0.5 + 0.5 - v);
+    if (d < bestDistance) { best = { ornament: o, index: i }; bestDistance = d; }
+  }
+  return best;
+}
+
+let wishTimer = 0;
+function showWish(hit, x, y) {
+  hit.ornament.tappedAt = performance.now();
+  wishBox.textContent = CONFIG.wishes[hit.index % CONFIG.wishes.length];
+  const half = wishBox.offsetWidth / 2 + 8;
+  wishBox.style.left = clamp(x, half, innerWidth - half) + 'px';
+  wishBox.style.top = Math.max(60, y) + 'px';
+  wishBox.classList.add('is-on');
+  clearTimeout(wishTimer);
+  wishTimer = setTimeout(() => wishBox.classList.remove('is-on'), 2600);
+  if (sound.ctx && sound.on) bell(sound.ctx.currentTime, 91 + (hit.index % 5), 0.22);
+}
+
+/* 树顶星：点击弹出"安乐无忧" */
+function starHit(u, v, reach) {
+  starGroup.getWorldPosition(wishVec).project(camera);
+  return Math.hypot((wishVec.x * 0.5 + 0.5 - u) * VIEW.aspect, wishVec.y * 0.5 + 0.5 - v) < reach;
+}
+
+function showNote(text, x, y) {
+  wishBox.textContent = text;
+  const half = wishBox.offsetWidth / 2 + 8;
+  wishBox.style.left = clamp(x, half, innerWidth - half) + 'px';
+  wishBox.style.top = Math.max(60, y) + 'px';
+  wishBox.classList.add('is-on');
+  clearTimeout(wishTimer);
+  wishTimer = setTimeout(() => wishBox.classList.remove('is-on'), 2600);
+}
+
+function showStarWish(x, y) {
+  showNote('安乐无忧', x, y);
+  if (sound.ctx && sound.on) bell(sound.ctx.currentTime, 98, 0.24);
+}
+
+/* ---------- wishing meteor: a shooting star drifts by; tap it to make a wish ---------- */
+const METEOR_Z = -5;
+let meteor = null;                  // { from, to, t0, dur, caught }
+let meteorNext = TL.grow + 6;       // 树长成约 6 秒后第一颗
+let wishBurst = null;               // { u, v, next, left }
+
+function screenToSky(u, v) {
+  const ndc = new THREE.Vector3(u * 2 - 1, v * 2 - 1, 0.5).unproject(camera);
+  const dir = ndc.sub(camera.position).normalize();
+  const d = (METEOR_Z - camera.position.z) / dir.z;
+  return camera.position.clone().addScaledVector(dir, d);
+}
+
+function spawnMeteor(t) {
+  const rnd = mulberry32(CONFIG.seed + 401 + t * 7.7);
+  const fromLeft = rnd() < 0.5;
+  meteor = {
+    from: screenToSky(fromLeft ? 0.02 : 0.98, 0.84 + rnd() * 0.06),
+    to:   screenToSky(fromLeft ? 0.98 : 0.02, 0.70 + rnd() * 0.14),
+    t0: t, dur: 2.9 + rnd() * 0.5, caught: false,
+  };
+  meteorNext = t + 9 + rnd() * 6;
+}
+
+function updateMeteor(t) {
+  if (exporting) { meteor = null; return; }
+  if (!meteor && t >= meteorNext) spawnMeteor(t);
+  if (!meteor || t < meteor.t0 || t > meteor.t0 + meteor.dur) {
+    if (meteor && t > meteor.t0 + meteor.dur) {
+      meteor = null;
+      const siz = trail.geometry.attributes.aSize.array;
+      for (let i = 0; i < TRAIL_COUNT; i++) {
+        const f0 = 1 - i / TRAIL_COUNT;
+        siz[i] = 1.6 + f0 * 5.0;
+      }
+      trail.geometry.attributes.aSize.needsUpdate = true;
+    }
+    return;
+  }
+  const p = trail.geometry.attributes.position.array;
+  const a = trail.geometry.attributes.aAlpha.array;
+  const siz = trail.geometry.attributes.aSize.array;
+  const f = (t - meteor.t0) / meteor.dur;
+  const inFade = smoothstep(0, 0.06, f);
+  const outFade = 1 - smoothstep(0.82, 1, f);
+  for (let i = 0; i < TRAIL_COUNT; i++) {
+    const q = f - i * 0.00085;
+    if (q <= 0) { a[i] = 0; continue; }
+    p[i * 3]     = meteor.from.x + (meteor.to.x - meteor.from.x) * q;
+    p[i * 3 + 1] = meteor.from.y + (meteor.to.y - meteor.from.y) * q;
+    p[i * 3 + 2] = meteor.from.z + (meteor.to.z - meteor.from.z) * q;
+    a[i] = Math.pow(1 - i / TRAIL_COUNT, 1.6) * 0.95 * inFade * outFade;
+    siz[i] = 5.0 + (1 - i / TRAIL_COUNT) * 13.5;
+  }
+  trail.geometry.attributes.position.needsUpdate = true;
+  trail.geometry.attributes.aAlpha.needsUpdate = true;
+  trail.geometry.attributes.aSize.needsUpdate = true;
+  trail.visible = true;
+}
+
+function meteorScreenPos(out) {
+  if (!meteor || clockT < meteor.t0 || clockT > meteor.t0 + meteor.dur) return false;
+  const f = (clockT - meteor.t0) / meteor.dur;
+  tmpVec.set(
+    mete
