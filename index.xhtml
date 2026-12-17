@@ -13,7 +13,7 @@
 <meta name="twitter:card" content="summary_large_image" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2302040a'/%3E%3Cpath d='M32 10 16 34h9L12 52h40L39 34h9z' fill='%23bcd8ff'/%3E%3Ccircle cx='32' cy='10' r='5' fill='%23ffd36b'/%3E%3C/svg%3E" />
 <script id="baked-gift" type="application/json">{"to":"小玉","msg":"圣诞快乐","from":"李"}</script>
-<link rel="stylesheet" href="style_a.css" />
+<link rel="stylesheet" href="style_a.css?v=5" />
 </head>
 <body>
 <div id="stage"><canvas id="gl" aria-label="粒子圣诞树动画"></canvas></div>
@@ -100,7 +100,7 @@
 
 <script><![CDATA[
 (function(){
-var parts=["app_p01.txt", "app_p02.txt", "app_p03.txt", "app_p04.txt", "app_p05.txt", "app_p06.txt", "app_p07.txt"];
+var parts=["app_p01.txt?v=5", "app_p02.txt?v=5", "app_p03.txt?v=5", "app_p04.txt?v=5", "app_p05.txt?v=5", "app_p06.txt?v=5", "app_p07.txt?v=5"];
 Promise.all(parts.map(function(p){return fetch(p).then(function(r){if(!r.ok)throw new Error(p);return r.text()})}))
 .then(function(chunks){
  var blob=new Blob([chunks.join('')],{type:'text/javascript'});
