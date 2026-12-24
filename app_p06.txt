@@ -155,10 +155,10 @@ function renderMusic() {
   }).catch((e) => { console.warn('music unavailable:', e); return null; });
 }
 
-const SONG_URL = 'https://aka.doubaocdn.com/s/8tVtriJvZF';
-const SONG_FALLBACK = 'https://cdn.jsdelivr.net/gh/yunguan12/christmas-tree@v1/santa_96k.opus';
-const SONG_FALLBACK2 = 'https://api.github.com/repos/yunguan12/christmas-tree/git/blobs/922a097367860feca134b857301ca7eb28a149fc';
-const FB2_HEADERS = { 'Accept': 'application/vnd.github.raw+json' };
+const SONG_SOURCES = [
+  { url: 'santa_tell_me.mp3?v=6', ms: 60000 },
+  { url: 'santa_20k.opus?v=6', ms: 20000 }
+];
 
 function fetchWithTimeout(url, ms, headers) {
   const ctl = new AbortController();
@@ -177,21 +177,14 @@ function prepareMusic() {
           .then((r) => { if (!r.ok) throw new Error('http ' + r.status); return r.arrayBuffer(); })
           .then((buf) => new Promise((ok, bad) => { ctx.decodeAudioData(buf, ok, bad); }))
           .catch((e) => { console.warn('music try failed:', url, e && e.name); return null; });
-        tryUrl(SONG_URL, 30000).then((buffer) => {
-          if (buffer) { sound.music = buffer; resolve(buffer); }
-          else {
-            tryUrl(SONG_FALLBACK, 15000).then((b2) => {
-              if (b2) { sound.music = b2; resolve(b2); }
-              else {
-                tryUrl(SONG_FALLBACK2, 45000, FB2_HEADERS).then((b3) => {
-                  if (b3) { sound.music = b3; }
-                  else { sound.musicReady = null; }
-                  resolve(b3);
-                });
-              }
-            });
+        (async () => {
+          for (const src of SONG_SOURCES) {
+            const buffer = await tryUrl(src.url, src.ms);
+            if (buffer) { sound.music = buffer; resolve(buffer); return; }
           }
-        });
+          sound.musicReady = null;
+          resolve(null);
+        })();
       } catch (e) { console.warn('music unavailable:', e); sound.musicReady = null; resolve(null); }
     });
   }

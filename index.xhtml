@@ -13,7 +13,7 @@
 <meta name="twitter:card" content="summary_large_image" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2302040a'/%3E%3Cpath d='M32 10 16 34h9L12 52h40L39 34h9z' fill='%23bcd8ff'/%3E%3Ccircle cx='32' cy='10' r='5' fill='%23ffd36b'/%3E%3C/svg%3E" />
 <script id="baked-gift" type="application/json">{"to":"小玉","msg":"圣诞快乐","from":"李"}</script>
-<link rel="stylesheet" href="style_a.css?v=5" />
+<link rel="stylesheet" href="style_a.css?v=6" />
 </head>
 <body>
 <div id="stage"><canvas id="gl" aria-label="粒子圣诞树动画"></canvas></div>
@@ -96,20 +96,9 @@
   }, true);
 ]]></script>
 
-<script type="importmap">{"imports": {"three": "https://unpkg.com/three@0.169.0/build/three.module.js","three/addons/postprocessing/EffectComposer.js": "https://unpkg.com/three@0.169.0/examples/jsm/postprocessing/EffectComposer.js","three/addons/postprocessing/MaskPass.js": "https://unpkg.com/three@0.169.0/examples/jsm/postprocessing/MaskPass.js","three/addons/postprocessing/OutputPass.js": "https://unpkg.com/three@0.169.0/examples/jsm/postprocessing/OutputPass.js","three/addons/postprocessing/Pass.js": "https://unpkg.com/three@0.169.0/examples/jsm/postprocessing/Pass.js","three/addons/postprocessing/RenderPass.js": "https://unpkg.com/three@0.169.0/examples/jsm/postprocessing/RenderPass.js","three/addons/postprocessing/ShaderPass.js": "https://unpkg.com/three@0.169.0/examples/jsm/postprocessing/ShaderPass.js","three/addons/postprocessing/UnrealBloomPass.js": "https://unpkg.com/three@0.169.0/examples/jsm/postprocessing/UnrealBloomPass.js","three/addons/shaders/CopyShader.js": "https://unpkg.com/three@0.169.0/examples/jsm/shaders/CopyShader.js","three/addons/shaders/LuminosityHighPassShader.js": "https://unpkg.com/three@0.169.0/examples/jsm/shaders/LuminosityHighPassShader.js","three/addons/shaders/OutputShader.js": "https://unpkg.com/three@0.169.0/examples/jsm/shaders/OutputShader.js"}}</script>
+<script type="importmap">{"imports": {"three": "./vendor/three/build/three.module.js","three/addons/postprocessing/EffectComposer.js": "./vendor/three/examples/jsm/postprocessing/EffectComposer.js","three/addons/postprocessing/MaskPass.js": "./vendor/three/examples/jsm/postprocessing/MaskPass.js","three/addons/postprocessing/OutputPass.js": "./vendor/three/examples/jsm/postprocessing/OutputPass.js","three/addons/postprocessing/Pass.js": "./vendor/three/examples/jsm/postprocessing/Pass.js","three/addons/postprocessing/RenderPass.js": "./vendor/three/examples/jsm/postprocessing/RenderPass.js","three/addons/postprocessing/ShaderPass.js": "./vendor/three/examples/jsm/postprocessing/ShaderPass.js","three/addons/postprocessing/UnrealBloomPass.js": "./vendor/three/examples/jsm/postprocessing/UnrealBloomPass.js","three/addons/shaders/CopyShader.js": "./vendor/three/examples/jsm/shaders/CopyShader.js","three/addons/shaders/LuminosityHighPassShader.js": "./vendor/three/examples/jsm/shaders/LuminosityHighPassShader.js","three/addons/shaders/OutputShader.js": "./vendor/three/examples/jsm/shaders/OutputShader.js"}}</script>
 
-<script><![CDATA[
-(function(){
-var parts=["app_p01.txt?v=5", "app_p02.txt?v=5", "app_p03.txt?v=5", "app_p04.txt?v=5", "app_p05.txt?v=5", "app_p06.txt?v=5", "app_p07.txt?v=5"];
-Promise.all(parts.map(function(p){return fetch(p).then(function(r){if(!r.ok)throw new Error(p);return r.text()})}))
-.then(function(chunks){
- var blob=new Blob([chunks.join('')],{type:'text/javascript'});
- var url=URL.createObjectURL(blob);
- var s=document.createElement('script');s.type='module';s.src=url;document.head.appendChild(s);
-})
-.catch(function(e){console.error('tree-load-fail',e)});
-})();
-]]></script>
+<script type="module" src="app.js?v=6"></script>
 
 <script id="saver"><![CDATA[
 (function () {
