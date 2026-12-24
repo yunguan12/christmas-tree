@@ -3509,7 +3509,7 @@ function prepareMusic() {
   if (!sound.musicReady) {
     sound.musicReady = new Promise((resolve) => {
       try {
-        if (!sound.ctx) initAudio(); const ctx = sound.ctx; if (!ctx) throw new Error('no audio context');
+        const ctx = sound.ctx || new (window.AudioContext || window.webkitAudioContext)();
         const raw = atob(document.getElementById('song-data').textContent.trim());
         const bytes = new Uint8Array(raw.length);
         for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
@@ -3732,7 +3732,7 @@ function closeGate() {
 
 function startShow() {
   closeGate();
-  if (sound.on) { initAudio(); if (sound.ctx && sound.ctx.state === 'suspended') sound.ctx.resume(); prepareMusic().then(function () { if (sound.on && playing && sound.ctx && sound.ctx.state === 'running') followMusic(clockT); }); }                                 // browsers only allow sound after a tap
+  if (sound.on) initAudio();                                 // browsers only allow sound after a tap
   clockT = 0;
   sound.cursor = 0;
   playing = true;
@@ -3740,8 +3740,6 @@ function startShow() {
   const et = document.getElementById('endTitle');
   if (et) et.classList.remove('is-on');
 }
-
-;(function () { ['pointerdown', 'touchstart'].forEach(function (ev) { window.addEventListener(ev, function () { if (!sound.on) return; if (!sound.ctx) initAudio(); else if (sound.ctx.state === 'suspended') sound.ctx.resume(); }, { capture: true, passive: true }); }); })();
 
 /* ---------- greeting editor ---------- */
 function refreshGreeting() {
